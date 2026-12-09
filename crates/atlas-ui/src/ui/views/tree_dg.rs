@@ -504,6 +504,8 @@ impl Element for TreeDgElement {
                 .details_hover
                 .and_then(|(p, i)| (p == pane_id).then_some(i));
 
+            let git_status = this.state.git_status(pane_id);
+
             for i in start_idx..end_idx {
                 let (entry, depth, is_expanded, _) = &self.rows[i];
                 let is_dir = entry.kind() == FileKind::Dir;
@@ -560,7 +562,11 @@ impl Element for TreeDgElement {
                 let name_color = if selected && !editing {
                     colors.accent_fg
                 } else {
-                    colors.fg
+                    crate::ui::git_status::name_color(
+                        git_status.as_deref(),
+                        &entry.path(),
+                        colors.fg,
+                    )
                 };
                 let meta_color = if selected && !editing {
                     colors.accent_fg.opacity(0.85)

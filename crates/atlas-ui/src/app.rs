@@ -262,6 +262,9 @@ pub struct App {
     /// Panes whose column recalculation was deferred while split/close/sidebar
     /// animations are in flight. Flushed once animations settle.
     pub(crate) pending_column_reflow: HashSet<TileId>,
+    /// Panes with a `git status` running; `true` once another was asked for
+    /// meanwhile, so watcher bursts run one at a time plus one trailing re-run.
+    pub(crate) git_status_probes: HashMap<TileId, bool>,
     /// When a pane's fresh listing last appeared (tab create / navigation). Views
     /// stagger-animate item rows in only while within `ITEM_APPEAR_WINDOW` of this,
     /// so scrolling later never re-triggers the appear. Set alongside `appear_seq`.

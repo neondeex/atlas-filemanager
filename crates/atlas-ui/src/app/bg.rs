@@ -969,6 +969,22 @@ impl App {
                         }
                     }
                 }
+                BgResult::GitStatus { tab, path, status } => {
+                    let still_here = self.tab_data_for(tab).is_some_and(|td| {
+                        matches!(&td.location, Location::Directory(p) if *p == path)
+                    });
+                    if still_here {
+                        if let Some(state) = self.state.tab_states.get_mut(&tab) {
+                            if state.git_status != status {
+                                state.git_status = status;
+                                info.notify_panes.push(tab);
+                            }
+                        }
+                    }
+                    if self.git_status_probes.remove(&tab) == Some(true) {
+                        self.spawn_git_probes(tab);
+                    }
+                }
                 BgResult::DirListTiming {
                     tab,
                     op_id,
@@ -1117,7 +1133,7 @@ impl App {
                         }
                     }
                     // Re-probed on every listing so a checkout shows on refresh.
-                    self.spawn_git_head_probe(tab);
+                    self.spawn_git_probes(tab);
                     // Borrow of tab_states released — safe to request icons.
                     if self.state.tab_states.get(&tab).is_some_and(|ts| {
                         op_id == ts.last_nav_op_id
@@ -1234,7 +1250,7 @@ impl App {
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id {
                             ts.load_state = LoadState::Error(error);
-                            self.spawn_git_head_probe(tab);
+                            self.spawn_git_probes(tab);
                         }
                     }
                     info.notify_panes.push(tab);
@@ -1350,6 +1366,8 @@ impl App {
                             {
                                 self.request_folder_sizes(id, op_id);
                             }
+                            // Saves and new files recolor without a manual refresh.
+                            self.spawn_git_probes(id);
                         }
                         info.notify_panes.push(id);
                     }
@@ -1892,7 +1910,7 @@ impl App {
                             self.file_filter_projections.remove(&tab);
                             ts.set_entries(entries.into());
                             ts.load_state = LoadState::Loaded;
-                            self.spawn_git_head_probe(tab);
+                            self.spawn_git_probes(tab);
                         }
                     }
                     info.notify_panes.push(tab);
@@ -1901,7 +1919,7 @@ impl App {
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id {
                             ts.load_state = LoadState::Error(error);
-                            self.spawn_git_head_probe(tab);
+                            self.spawn_git_probes(tab);
                         }
                     }
                     info.notify_panes.push(tab);

@@ -89,24 +89,50 @@ impl App {
         });
     }
 
-    /// Non-directory locations clear the branch chip.
-    pub(crate) fn spawn_git_head_probe(&mut self, tab_id: TileId) {
+    /// Non-directory locations clear the branch chip and status colors. The head
+    /// is read right away; `git status` runs behind it and never holds it up.
+    pub(crate) fn spawn_git_probes(&mut self, tab_id: TileId) {
         let path = match self.tab_data_for(tab_id).map(|td| &td.location) {
             Some(Location::Directory(path)) => path.clone(),
             _ => {
                 if let Some(ts) = self.state.tab_states.get_mut(&tab_id) {
                     ts.git_head = None;
+                    ts.git_status = None;
                 }
                 return;
             }
         };
         let tx = self.tx.clone();
+        let head_path = path.clone();
         self.rt.spawn_blocking(move || {
-            let head = atlas_core::fs::git::current_head(&path);
+            let head = atlas_core::fs::git::current_head(&head_path);
             let _ = tx.send(BgResult::GitHead {
                 tab: tab_id,
-                path,
+                path: head_path,
                 head,
+            });
+        });
+        self.spawn_git_status_probe(tab_id, path);
+    }
+
+    /// One `git status` per pane at a time: asks made meanwhile collapse into a
+    /// single re-run once it finishes.
+    fn spawn_git_status_probe(&mut self, tab_id: TileId, path: PathBuf) {
+        if let Some(rerun) = self.git_status_probes.get_mut(&tab_id) {
+            *rerun = true;
+            return;
+        }
+        self.git_status_probes.insert(tab_id, false);
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            // Always sent: it also releases the probe guard.
+            let status = atlas_core::fs::git::current_head(&path)
+                .and_then(|head| atlas_core::fs::git::status(&head.repo_root))
+                .map(std::sync::Arc::new);
+            let _ = tx.send(BgResult::GitStatus {
+                tab: tab_id,
+                path,
+                status,
             });
         });
     }

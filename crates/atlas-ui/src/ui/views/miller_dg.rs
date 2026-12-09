@@ -640,6 +640,7 @@ impl Element for MillerDgElement {
                 }
 
                 let show_checkboxes = col.selection.selected.len() > 1;
+                let git_status = app.state.git_status(pane_id);
                 let mut prepared_rows = Vec::with_capacity(end_idx.saturating_sub(start_idx));
 
                 for (position, idx) in visible.iter().copied().enumerate().take(end_idx).skip(start_idx) {
@@ -694,7 +695,11 @@ impl Element for MillerDgElement {
                     let name_color = if selected && !editing {
                         colors.accent_fg
                     } else {
-                        colors.fg
+                        crate::ui::git_status::name_color(
+                            git_status.as_deref(),
+                            &entry.path(),
+                            colors.fg,
+                        )
                     };
                     let name_line = shape_text_truncated(
                         &entry.name,

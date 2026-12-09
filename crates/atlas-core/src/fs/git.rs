@@ -1,7 +1,8 @@
 //! Git HEAD of the repository containing a folder, read straight from `.git`
-//! without spawning `git`.
+//! without spawning `git`. File statuses need the index, so those come from
+//! `git status`.
 
-use atlas_model::git::{GitHead, GitHeadKind};
+use atlas_model::git::{GitFileStatus, GitHead, GitHeadKind, GitStatusMap};
 use std::path::{Path, PathBuf};
 
 /// HEAD of the nearest repository at or above `dir`.
@@ -49,6 +50,110 @@ fn parse_head(text: &str) -> Option<GitHeadKind> {
     }
     let is_sha = text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit());
     is_sha.then(|| GitHeadKind::Detached(text.chars().take(7).collect()))
+}
+
+/// Statuses of the whole worktree at `repo_root`. `None` when git is missing
+/// or fails.
+pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo_root)
+        .args([
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ])
+        // Never fight the user's own git for `index.lock`.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(GitStatusMap::from_entries(
+        repo_root.to_path_buf(),
+        parse_status(repo_root, &output.stdout),
+    ))
+}
+
+/// `git status --porcelain=v2 -z` into `(absolute path, status)`. Deleted
+/// files are skipped: there is nothing on disk to color.
+fn parse_status(root: &Path, out: &[u8]) -> Vec<(PathBuf, GitFileStatus)> {
+    let mut entries = Vec::new();
+    let mut tokens = out.split(|b| *b == 0).map(String::from_utf8_lossy);
+    while let Some(record) = tokens.next() {
+        let (status, path) = match record.as_bytes().first() {
+            Some(b'1') => {
+                let mut fields = record.splitn(9, ' ');
+                let xy = fields.nth(1).unwrap_or_default();
+                let Some(path) = fields.nth(6) else { continue };
+                let Some(status) = ordinary_status(xy) else {
+                    continue;
+                };
+                (status, path.to_string())
+            }
+            Some(b'2') => {
+                let mut fields = record.splitn(10, ' ');
+                let xy = fields.nth(1).unwrap_or_default();
+                let path = fields.nth(7).map(str::to_string);
+                // Renames carry the original path as an extra token.
+                tokens.next();
+                let Some(path) = path else { continue };
+                if xy.contains('D') {
+                    continue;
+                }
+                let status = if xy.starts_with('C') {
+                    GitFileStatus::Copied
+                } else {
+                    GitFileStatus::Renamed
+                };
+                (status, path)
+            }
+            Some(b'u') => {
+                let Some(path) = record.splitn(11, ' ').nth(10) else {
+                    continue;
+                };
+                (GitFileStatus::Conflict, path.to_string())
+            }
+            Some(b'?') => (
+                GitFileStatus::Untracked,
+                record.get(2..).unwrap_or_default().to_string(),
+            ),
+            Some(b'!') => (
+                GitFileStatus::Ignored,
+                record.get(2..).unwrap_or_default().to_string(),
+            ),
+            _ => continue,
+        };
+        let mut abs = root.to_path_buf();
+        abs.extend(path.split('/').filter(|part| !part.is_empty()));
+        entries.push((abs, status));
+    }
+    entries
+}
+
+fn ordinary_status(xy: &str) -> Option<GitFileStatus> {
+    if xy.contains('D') {
+        return None;
+    }
+    if xy.contains('T') {
+        Some(GitFileStatus::TypeChanged)
+    } else if xy.contains('A') {
+        Some(GitFileStatus::Added)
+    } else if xy.contains('M') {
+        Some(GitFileStatus::Modified)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -101,6 +206,36 @@ mod tests {
         let head = current_head(&wt).unwrap();
         assert_eq!(head.head, GitHeadKind::Branch("topic".into()));
         assert_eq!(head.repo_root, wt);
+    }
+
+    #[test]
+    fn parse_status_records() {
+        let root = Path::new("/repo");
+        let out = b"1 .M N... 100644 100644 100644 abc abc src/main.rs\0\
+1 A. N... 000000 100644 100644 000 abc new file.rs\0\
+1 .A N... 000000 000000 100644 000 000 intent.rs\0\
+1 .D N... 100644 100644 000000 abc abc gone.rs\0\
+1 T. N... 100644 120000 120000 abc def link\0\
+2 R. N... 100644 100644 100644 abc abc R100 renamed.rs\0old.rs\0\
+2 C. N... 100644 100644 100644 abc abc C90 copy.rs\0orig.rs\0\
+u UU N... 100644 100644 100644 100644 a b c conflict.rs\0\
+? notes.txt\0\
+? newdir/\0\
+! target/\0";
+        let parsed = parse_status(root, out);
+        let expect = [
+            (root.join("src").join("main.rs"), GitFileStatus::Modified),
+            (root.join("new file.rs"), GitFileStatus::Added),
+            (root.join("intent.rs"), GitFileStatus::Added),
+            (root.join("link"), GitFileStatus::TypeChanged),
+            (root.join("renamed.rs"), GitFileStatus::Renamed),
+            (root.join("copy.rs"), GitFileStatus::Copied),
+            (root.join("conflict.rs"), GitFileStatus::Conflict),
+            (root.join("notes.txt"), GitFileStatus::Untracked),
+            (root.join("newdir"), GitFileStatus::Untracked),
+            (root.join("target"), GitFileStatus::Ignored),
+        ];
+        assert_eq!(parsed, expect);
     }
 
     #[test]

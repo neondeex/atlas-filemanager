@@ -47,6 +47,11 @@ pub enum BgResult {
         path: PathBuf,
         head: Option<crate::git::GitHead>,
     },
+    GitStatus {
+        tab: TabId,
+        path: PathBuf,
+        status: Option<std::sync::Arc<crate::git::GitStatusMap>>,
+    },
     DirListTiming {
         tab: crate::pane::TabId,
         op_id: u64,
@@ -417,6 +422,12 @@ impl AppState {
                 .any(|c| self.container_contains_pane(*c, pane_id)),
             _ => false,
         }
+    }
+
+    pub fn git_status(&self, pane_id: TileId) -> Option<std::sync::Arc<crate::git::GitStatusMap>> {
+        self.tab_states
+            .get(&pane_id)
+            .and_then(|ts| ts.git_status.clone())
     }
 
     pub fn new(settings: Settings) -> (Self, crate::pane::PaneId) {

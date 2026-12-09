@@ -1021,6 +1021,7 @@ impl App {
             pane_closing: HashMap::new(),
             tab_closing: HashMap::new(),
             pending_column_reflow: HashSet::new(),
+            git_status_probes: HashMap::new(),
             pane_items_appear: HashMap::new(),
             pane_view_transitions: HashMap::new(),
             ext_manager_input: None,

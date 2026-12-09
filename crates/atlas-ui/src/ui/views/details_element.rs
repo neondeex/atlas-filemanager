@@ -745,6 +745,9 @@ impl Element for DetailsBodyElement {
         let floating_bg = gpui_component::ActiveTheme::theme(cx)
             .background
             .opacity(1.0);
+        let git_status = app
+            .upgrade()
+            .and_then(|app| app.read(cx).state.git_status(pane_id));
 
         style.paint(bounds, window, cx, |window, cx| {
             let origin_x = px(f32::from(bounds.origin.x).round());
@@ -895,7 +898,15 @@ impl Element for DetailsBodyElement {
                         if paint_names {
                             let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
                             let name_x = origin_x + px(prepaint.layout.name_x);
-                            let name_color = if sel { accent_fg } else { fg };
+                            let name_color = if sel {
+                                accent_fg
+                            } else {
+                                crate::ui::git_status::name_color(
+                                    git_status.as_deref(),
+                                    &row.path,
+                                    fg,
+                                )
+                            };
                             if let Some(edit) = batch_edit {
                                 super::batch_row::paint_row_edit(
                                     &edit,
