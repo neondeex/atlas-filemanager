@@ -89,7 +89,8 @@ impl App {
         });
     }
 
-    /// Re-probes every pane after the git tool is switched on or off.
+    /// Re-probes every pane after the git tool is switched on or off, or the
+    /// window comes back to the front.
     pub(crate) fn refresh_all_git(&mut self) {
         let tabs: Vec<TileId> = self.state.tab_states.keys().copied().collect();
         for tab in tabs {
