@@ -1251,11 +1251,22 @@ impl App {
             .state
             .tab_states
             .get(&pane_id)
-            .and_then(|ts| ts.git_head.as_ref())
-            .map(|head| {
+            .and_then(|ts| {
+                ts.git_head
+                    .as_ref()
+                    .map(|head| (head, ts.git_status.as_ref()))
+            })
+            .map(|(head, status)| {
                 let branch = head.label();
                 let repo_root = head.repo_root.clone();
                 let tip_branch = branch.clone();
+                // The status map outlives navigation: only trust it for this repo.
+                let upstream = status
+                    .filter(|s| s.repo_root == head.repo_root)
+                    .and_then(|s| s.upstream.clone());
+                let ahead_behind = upstream
+                    .as_ref()
+                    .and_then(atlas_model::git::GitUpstream::label);
                 h_flex()
                     .gap_1()
                     .items_center()
@@ -1277,13 +1288,25 @@ impl App {
                                     .whitespace_nowrap()
                                     .child(branch),
                             )
+                            .children(
+                                ahead_behind.map(|text| div().whitespace_nowrap().child(text)),
+                            )
                             .tooltip(move |window, cx| {
-                                let tip = rust_i18n::t!(
+                                let mut tip = rust_i18n::t!(
                                     "git_branch_tooltip",
                                     branch = tip_branch.as_str(),
                                     root = repo_root.display().to_string()
                                 )
                                 .into_owned();
+                                if let Some(upstream) = &upstream {
+                                    tip.push('\n');
+                                    tip.push_str(&rust_i18n::t!(
+                                        "git_upstream_tooltip",
+                                        upstream = upstream.name.as_str(),
+                                        ahead = upstream.ahead,
+                                        behind = upstream.behind
+                                    ));
+                                }
                                 gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
                             }),
                     )

@@ -35,9 +35,31 @@ pub enum GitFileStatus {
     Conflict,
 }
 
+/// Commits the current branch is ahead of / behind its upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitUpstream {
+    pub name: String,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+impl GitUpstream {
+    /// `↑2 ↓1`, or `None` when in sync.
+    pub fn label(&self) -> Option<String> {
+        let parts: Vec<String> = [('↑', self.ahead), ('↓', self.behind)]
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(arrow, count)| format!("{arrow}{count}"))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitStatusMap {
     pub repo_root: PathBuf,
+    /// `None` when the branch has no upstream (or HEAD is detached).
+    pub upstream: Option<GitUpstream>,
     files: HashMap<PathBuf, GitFileStatus>,
     folders: HashMap<PathBuf, GitFileStatus>,
 }
@@ -119,5 +141,18 @@ mod tests {
             map.get(&root.join("crates/x/target/debug/a.exe")),
             Some(GitFileStatus::Ignored)
         );
+    }
+
+    #[test]
+    fn upstream_label_skips_zero_counts() {
+        let upstream = |ahead, behind| GitUpstream {
+            name: "origin/main".into(),
+            ahead,
+            behind,
+        };
+        assert_eq!(upstream(2, 1).label(), Some("↑2 ↓1".into()));
+        assert_eq!(upstream(2, 0).label(), Some("↑2".into()));
+        assert_eq!(upstream(0, 3).label(), Some("↓3".into()));
+        assert_eq!(upstream(0, 0).label(), None);
     }
 }

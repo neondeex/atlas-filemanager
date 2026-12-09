@@ -2,7 +2,7 @@
 //! without spawning `git`. File statuses need the index, so those come from
 //! `git status`.
 
-use atlas_model::git::{GitFileStatus, GitHead, GitHeadKind, GitStatusMap};
+use atlas_model::git::{GitFileStatus, GitHead, GitHeadKind, GitStatusMap, GitUpstream};
 use std::path::{Path, PathBuf};
 
 /// HEAD of the nearest repository at or above `dir`.
@@ -62,6 +62,7 @@ pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
         .args([
             "status",
             "--porcelain=v2",
+            "--branch",
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
@@ -79,10 +80,39 @@ pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
     if !output.status.success() {
         return None;
     }
-    Some(GitStatusMap::from_entries(
+    let mut map = GitStatusMap::from_entries(
         repo_root.to_path_buf(),
         parse_status(repo_root, &output.stdout),
-    ))
+    );
+    map.upstream = parse_upstream(&output.stdout);
+    Some(map)
+}
+
+/// The `# branch.upstream` and `# branch.ab +<ahead> -<behind>` headers that
+/// `--branch` adds. Both are missing when there is no upstream, and
+/// `branch.ab` alone when the upstream is gone.
+fn parse_upstream(out: &[u8]) -> Option<GitUpstream> {
+    let mut name = None;
+    let mut counts = None;
+    for record in out.split(|b| *b == 0).map(String::from_utf8_lossy) {
+        if let Some(upstream) = record.strip_prefix("# branch.upstream ") {
+            name = Some(upstream.to_string());
+        } else if let Some(ab) = record.strip_prefix("# branch.ab ") {
+            let mut fields = ab.split(' ');
+            let ahead = fields.next()?.strip_prefix('+')?.parse().ok()?;
+            let behind = fields.next()?.strip_prefix('-')?.parse().ok()?;
+            counts = Some((ahead, behind));
+        } else if !record.starts_with('#') {
+            // Headers come first.
+            break;
+        }
+    }
+    let (ahead, behind) = counts?;
+    Some(GitUpstream {
+        name: name?,
+        ahead,
+        behind,
+    })
 }
 
 /// `git status --porcelain=v2 -z` into `(absolute path, status)`. Deleted
@@ -236,6 +266,22 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs\0\
             (root.join("target"), GitFileStatus::Ignored),
         ];
         assert_eq!(parsed, expect);
+    }
+
+    #[test]
+    fn parse_upstream_headers() {
+        let out = b"# branch.oid abc\0# branch.head feature/x\0\
+# branch.upstream origin/feature/x\0# branch.ab +2 -1\0? notes.txt\0";
+        assert_eq!(
+            parse_upstream(out),
+            Some(GitUpstream {
+                name: "origin/feature/x".into(),
+                ahead: 2,
+                behind: 1,
+            })
+        );
+        let no_upstream = b"# branch.oid abc\0# branch.head main\0? notes.txt\0";
+        assert_eq!(parse_upstream(no_upstream), None);
     }
 
     #[test]

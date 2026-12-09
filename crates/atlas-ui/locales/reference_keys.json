@@ -4885,6 +4885,11 @@
     "es": "Rama de Git: %{branch}\nRepositorio: %{root}"
   },
   {
+    "key": "git_upstream_tooltip",
+    "en": "Upstream: %{upstream} (%{ahead} ahead, %{behind} behind)",
+    "es": "Rama remota: %{upstream} (%{ahead} por delante, %{behind} por detrás)"
+  },
+  {
     "key": "cmd_paste_shortcut_title",
     "en": "Paste shortcut",
     "es": "Pegar acceso directo"
