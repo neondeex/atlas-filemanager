@@ -2030,6 +2030,11 @@
     "es": "Mostrar archivos ocultos (Ctrl+.)"
   },
   {
+    "key": "settings_git_tools",
+    "en": "Git integration",
+    "es": "Integración con Git"
+  },
+  {
     "key": "settings_vim_mode",
     "en": "Vim navigation mode (hjkl, etc.)",
     "es": "Modo de navegación Vim (hjkl, etc.)"
@@ -2863,6 +2868,11 @@
     "key": "getting_started_show_hidden",
     "en": "Show hidden files",
     "es": "Mostrar archivos ocultos"
+  },
+  {
+    "key": "getting_started_git_tools",
+    "en": "Git",
+    "es": "Git"
   },
   {
     "key": "cloud_add_title",

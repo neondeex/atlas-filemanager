@@ -203,6 +203,11 @@ impl App {
                     atlas_core::util::config::save_profiles(&self.state.profiles);
                     atlas_core::util::config::save_settings(&self.state.settings);
                 }
+                Action::ToggleGitTools => {
+                    self.state.settings.git_tools = !self.state.settings.git_tools;
+                    self.refresh_all_git();
+                    atlas_core::util::config::save_settings(&self.state.settings);
+                }
                 Action::ToggleSidebar => {
                     self.state.settings.show_sidebar = !self.state.settings.show_sidebar;
                     atlas_core::util::config::save_settings(&self.state.settings);

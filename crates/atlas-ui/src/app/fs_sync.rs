@@ -89,11 +89,21 @@ impl App {
         });
     }
 
-    /// Non-directory locations clear the branch chip and status colors. The head
-    /// is read right away; `git status` runs behind it and never holds it up.
+    /// Re-probes every pane after the git tool is switched on or off.
+    pub(crate) fn refresh_all_git(&mut self) {
+        let tabs: Vec<TileId> = self.state.tab_states.keys().copied().collect();
+        for tab in tabs {
+            self.spawn_git_probes(tab);
+            self.dirty_panes.insert(tab);
+        }
+    }
+
+    /// Non-directory locations (or the git tool being off) clear the branch chip
+    /// and status colors. The head is read right away; `git status` runs behind
+    /// it and never holds it up.
     pub(crate) fn spawn_git_probes(&mut self, tab_id: TileId) {
         let path = match self.tab_data_for(tab_id).map(|td| &td.location) {
-            Some(Location::Directory(path)) => path.clone(),
+            Some(Location::Directory(path)) if self.state.settings.git_tools => path.clone(),
             _ => {
                 if let Some(ts) = self.state.tab_states.get_mut(&tab_id) {
                     ts.git_head = None;

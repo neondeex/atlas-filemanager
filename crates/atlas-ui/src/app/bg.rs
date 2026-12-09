@@ -957,9 +957,11 @@ impl App {
                     }
                 }
                 BgResult::GitHead { tab, path, head } => {
-                    let still_here = self.tab_data_for(tab).is_some_and(|td| {
-                        matches!(&td.location, Location::Directory(p) if *p == path)
-                    });
+                    // Probes still in flight when the git tool was switched off are dropped.
+                    let still_here = self.state.settings.git_tools
+                        && self.tab_data_for(tab).is_some_and(|td| {
+                            matches!(&td.location, Location::Directory(p) if *p == path)
+                        });
                     if still_here {
                         if let Some(state) = self.state.tab_states.get_mut(&tab) {
                             if state.git_head != head {
@@ -970,9 +972,11 @@ impl App {
                     }
                 }
                 BgResult::GitStatus { tab, path, status } => {
-                    let still_here = self.tab_data_for(tab).is_some_and(|td| {
-                        matches!(&td.location, Location::Directory(p) if *p == path)
-                    });
+                    // Probes still in flight when the git tool was switched off are dropped.
+                    let still_here = self.state.settings.git_tools
+                        && self.tab_data_for(tab).is_some_and(|td| {
+                            matches!(&td.location, Location::Directory(p) if *p == path)
+                        });
                     if still_here {
                         if let Some(state) = self.state.tab_states.get_mut(&tab) {
                             if state.git_status != status {

@@ -180,6 +180,7 @@ pub enum Action {
     },
     ToggleHidden,
     ToggleVimMode,
+    ToggleGitTools,
     SetViewMode(ViewMode),
     /// Switch the active profile's theme by registered theme name.
     SetTheme(String),
