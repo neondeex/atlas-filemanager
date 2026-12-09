@@ -42,6 +42,11 @@ pub enum BgResult {
         request: crate::preview_cache::PreviewRequest,
         generation: u64,
     },
+    GitHead {
+        tab: TabId,
+        path: PathBuf,
+        head: Option<crate::git::GitHead>,
+    },
     DirListTiming {
         tab: crate::pane::TabId,
         op_id: u64,

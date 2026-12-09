@@ -16,6 +16,7 @@ pub mod edition;
 pub mod ext_model;
 pub mod ext_state;
 pub mod file_entry;
+pub mod git;
 pub mod grouping;
 pub mod layout_tree;
 pub mod location;

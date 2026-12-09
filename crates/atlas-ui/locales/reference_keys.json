@@ -4870,6 +4870,11 @@
     "es": "Cargado en %{elapsed}"
   },
   {
+    "key": "git_branch_tooltip",
+    "en": "Git branch: %{branch}\nRepository: %{root}",
+    "es": "Rama de Git: %{branch}\nRepositorio: %{root}"
+  },
+  {
     "key": "cmd_paste_shortcut_title",
     "en": "Paste shortcut",
     "es": "Pegar acceso directo"

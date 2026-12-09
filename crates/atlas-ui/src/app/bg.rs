@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_lines)] // reason: cohesive startup/drain kept whole
 
 use atlas_model::layout_tree::{Tile, TileId};
+use atlas_model::location::Location;
 use atlas_model::overlay::{Toast, ToastKind};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -955,6 +956,19 @@ impl App {
                         info.notify_panes.push(tab);
                     }
                 }
+                BgResult::GitHead { tab, path, head } => {
+                    let still_here = self.tab_data_for(tab).is_some_and(|td| {
+                        matches!(&td.location, Location::Directory(p) if *p == path)
+                    });
+                    if still_here {
+                        if let Some(state) = self.state.tab_states.get_mut(&tab) {
+                            if state.git_head != head {
+                                state.git_head = head;
+                                info.notify_panes.push(tab);
+                            }
+                        }
+                    }
+                }
                 BgResult::DirListTiming {
                     tab,
                     op_id,
@@ -1102,6 +1116,8 @@ impl App {
                             }
                         }
                     }
+                    // Re-probed on every listing so a checkout shows on refresh.
+                    self.spawn_git_head_probe(tab);
                     // Borrow of tab_states released — safe to request icons.
                     if self.state.tab_states.get(&tab).is_some_and(|ts| {
                         op_id == ts.last_nav_op_id
@@ -1218,6 +1234,7 @@ impl App {
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id {
                             ts.load_state = LoadState::Error(error);
+                            self.spawn_git_head_probe(tab);
                         }
                     }
                     info.notify_panes.push(tab);
@@ -1875,6 +1892,7 @@ impl App {
                             self.file_filter_projections.remove(&tab);
                             ts.set_entries(entries.into());
                             ts.load_state = LoadState::Loaded;
+                            self.spawn_git_head_probe(tab);
                         }
                     }
                     info.notify_panes.push(tab);
@@ -1883,6 +1901,7 @@ impl App {
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id {
                             ts.load_state = LoadState::Error(error);
+                            self.spawn_git_head_probe(tab);
                         }
                     }
                     info.notify_panes.push(tab);

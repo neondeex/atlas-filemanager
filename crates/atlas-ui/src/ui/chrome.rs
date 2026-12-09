@@ -1247,6 +1247,53 @@ impl App {
             summary.push('\n');
             summary.push_str(&rust_i18n::t!("footer_listing_time", elapsed = elapsed));
         }
+        let git_chip = self
+            .state
+            .tab_states
+            .get(&pane_id)
+            .and_then(|ts| ts.git_head.as_ref())
+            .map(|head| {
+                let branch = head.label();
+                let repo_root = head.repo_root.clone();
+                let tip_branch = branch.clone();
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("git-branch-{}", pane_id.0)))
+                            .pl(crate::ui::rem_px(4.))
+                            .pr(crate::ui::rem_px(2.))
+                            .gap_1()
+                            .items_center()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(theme_icon(AtlasIcon::GitBranch, 12.0, muted, windows_theme))
+                            .child(
+                                div()
+                                    .max_w(crate::ui::rem_px(160.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(branch),
+                            )
+                            .tooltip(move |window, cx| {
+                                let tip = rust_i18n::t!(
+                                    "git_branch_tooltip",
+                                    branch = tip_branch.as_str(),
+                                    root = repo_root.display().to_string()
+                                )
+                                .into_owned();
+                                gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(crate::ui::rem_px(14.))
+                            .bg(border.opacity(0.35)),
+                    )
+            });
         let controls_pill = h_flex()
             .id(SharedString::from(format!("controls-pill-{}", pane_id.0)))
             .absolute()
@@ -1273,6 +1320,7 @@ impl App {
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
             })
+            .children(git_chip)
             .child(
                 tbtn(
                     format!("bb-folders-{}", pane_id.0),

@@ -557,6 +557,8 @@ pub struct VisibleCounts {
 #[derive(Clone)]
 pub struct TabState {
     pub listing_elapsed: Option<std::time::Duration>,
+    /// Kept across navigation so the branch chip doesn't flicker.
+    pub git_head: Option<crate::git::GitHead>,
     pub group_by: GroupBy,
     pub collapsed_groups: std::collections::BTreeSet<String>,
     grouped_rows: Arc<Vec<GroupRow>>,
@@ -631,6 +633,7 @@ impl Default for TabState {
     fn default() -> Self {
         Self {
             listing_elapsed: None,
+            git_head: None,
             group_by: GroupBy::None,
             collapsed_groups: std::collections::BTreeSet::new(),
             grouped_rows: Arc::default(),

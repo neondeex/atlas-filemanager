@@ -89,6 +89,28 @@ impl App {
         });
     }
 
+    /// Non-directory locations clear the branch chip.
+    pub(crate) fn spawn_git_head_probe(&mut self, tab_id: TileId) {
+        let path = match self.tab_data_for(tab_id).map(|td| &td.location) {
+            Some(Location::Directory(path)) => path.clone(),
+            _ => {
+                if let Some(ts) = self.state.tab_states.get_mut(&tab_id) {
+                    ts.git_head = None;
+                }
+                return;
+            }
+        };
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let head = atlas_core::fs::git::current_head(&path);
+            let _ = tx.send(BgResult::GitHead {
+                tab: tab_id,
+                path,
+                head,
+            });
+        });
+    }
+
     pub(crate) fn spawn_list_dir(
         &mut self,
         tab_id: TileId,

@@ -1081,6 +1081,7 @@ footer_files: "%{shown}/%{total} Archivos"
 footer_selected_size: "Tamaño seleccionado: %{size}"
 footer_total_size: "Tamaño listado: %{size}"
 footer_listing_time: "Cargado en %{elapsed}"
+git_branch_tooltip: "Rama de Git: %{branch}\nRepositorio: %{root}"
 cmd_paste_shortcut_title: Pegar acceso directo
 cmd_paste_shortcut_desc: Crear enlaces a los archivos del portapapeles
 op_creating_shortcuts: Creando accesos directos

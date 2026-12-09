@@ -1055,6 +1055,7 @@ footer_files: "%{shown}/%{total} Files"
 footer_selected_size: "Selected size: %{size}"
 footer_total_size: "Listed size: %{size}"
 footer_listing_time: "Loaded in %{elapsed}"
+git_branch_tooltip: "Git branch: %{branch}\nRepository: %{root}"
 cmd_paste_shortcut_title: Paste shortcut
 cmd_paste_shortcut_desc: Create links to the files on the clipboard
 op_creating_shortcuts: Creating shortcuts
