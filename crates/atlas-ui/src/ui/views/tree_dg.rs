@@ -439,6 +439,7 @@ impl Element for TreeDgElement {
         });
         let positions: std::collections::HashMap<_, _> =
             positions.into_iter().map(|(i, y, _)| (i, y)).collect();
+        let dark = gpui_component::ActiveTheme::theme(cx).is_dark();
         app_entity.update(cx, |this, cx| {
             let viewport_bounds = if tracked.size.height > px(1.0) {
                 tracked
@@ -566,6 +567,7 @@ impl Element for TreeDgElement {
                         git_status.as_deref(),
                         &entry.path(),
                         colors.fg,
+                        dark,
                     )
                 };
                 let meta_color = if selected && !editing {

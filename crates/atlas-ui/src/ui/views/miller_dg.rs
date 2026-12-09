@@ -476,6 +476,7 @@ impl Element for MillerDgElement {
         let col_h = f32::from(bounds.size.height);
         let content_mask = window.content_mask().bounds;
         let has_gpui_drag = cx.has_active_drag();
+        let dark = gpui_component::ActiveTheme::theme(cx).is_dark();
 
         let mut prepaint_cols = app_entity.update(cx, |app, cx| {
             let is_drag_active = app.is_drag_active(has_gpui_drag);
@@ -699,6 +700,7 @@ impl Element for MillerDgElement {
                             git_status.as_deref(),
                             &entry.path(),
                             colors.fg,
+                            dark,
                         )
                     };
                     let name_line = shape_text_truncated(
