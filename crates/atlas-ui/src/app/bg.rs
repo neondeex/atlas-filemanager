@@ -984,9 +984,33 @@ impl App {
                                 info.notify_panes.push(tab);
                             }
                         }
+                        // Line counts can move without the file's status changing.
+                        if let Some(previewed) = self.state.preview.paths.get(&tab).cloned() {
+                            self.spawn_git_path_probe(tab, previewed);
+                        }
                     }
                     if self.git_status_probes.remove(&tab) == Some(true) {
                         self.spawn_git_probes(tab);
+                    }
+                }
+                BgResult::GitPathInfo { tab, path, git } => {
+                    // Dropped once the selection moved on or the git tool was switched off.
+                    if !self.state.settings.git_tools
+                        || self.state.preview.paths.get(&tab) != Some(&path)
+                    {
+                        continue;
+                    }
+                    let git = git.map(|git| (path, git));
+                    if self.state.preview.git.get(&tab) != git.as_ref() {
+                        match git {
+                            Some(git) => {
+                                self.state.preview.git.insert(tab, git);
+                            }
+                            None => {
+                                self.state.preview.git.remove(&tab);
+                            }
+                        }
+                        info.notify_panes.push(tab);
                     }
                 }
                 BgResult::DirListTiming {

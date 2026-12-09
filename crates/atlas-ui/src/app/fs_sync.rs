@@ -92,6 +92,9 @@ impl App {
     /// Re-probes every pane after the git tool is switched on or off, or the
     /// window comes back to the front.
     pub(crate) fn refresh_all_git(&mut self) {
+        if !self.state.settings.git_tools {
+            self.state.preview.git.clear();
+        }
         let tabs: Vec<TileId> = self.state.tab_states.keys().copied().collect();
         for tab in tabs {
             self.spawn_git_probes(tab);
@@ -144,6 +147,24 @@ impl App {
                 tab: tab_id,
                 path,
                 status,
+            });
+        });
+    }
+
+    /// Last commit and line changes for the inspector's Details. Re-run after
+    /// every pane `git status`, so saves and commits show up.
+    pub(crate) fn spawn_git_path_probe(&mut self, tab_id: TileId, path: PathBuf) {
+        if !self.state.settings.git_tools {
+            return;
+        }
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let git = atlas_core::fs::git::current_head(&path)
+                .and_then(|head| atlas_core::fs::git::path_info(&head.repo_root, &path));
+            let _ = tx.send(BgResult::GitPathInfo {
+                tab: tab_id,
+                path,
+                git,
             });
         });
     }

@@ -1,6 +1,6 @@
-//! Name colors for git file statuses. Fixed hues per status, with a darker
-//! set on light themes so they stay readable; unchanged files keep the
-//! theme's text color.
+//! Name colors and labels for git file statuses. Fixed hues per status, with
+//! a darker set on light themes so they stay readable; unchanged files keep
+//! the theme's text color.
 
 use atlas_model::git::{GitFileStatus, GitStatusMap};
 use gpui::{rgb, rgb_to_hsla, Hsla};
@@ -42,4 +42,19 @@ pub(crate) fn name_color(
     status
         .and_then(|map| map.get(path))
         .map_or(fallback, |status| status_color(status, dark))
+}
+
+/// Localized status name for the inspector's Details.
+pub(crate) fn status_label(status: GitFileStatus) -> String {
+    match status {
+        GitFileStatus::Modified => rust_i18n::t!("git_status_modified"),
+        GitFileStatus::Added => rust_i18n::t!("git_status_added"),
+        GitFileStatus::Untracked => rust_i18n::t!("git_status_untracked"),
+        GitFileStatus::Renamed => rust_i18n::t!("git_status_renamed"),
+        GitFileStatus::Copied => rust_i18n::t!("git_status_copied"),
+        GitFileStatus::Conflict => rust_i18n::t!("git_status_conflict"),
+        GitFileStatus::TypeChanged => rust_i18n::t!("git_status_type_changed"),
+        GitFileStatus::Ignored => rust_i18n::t!("git_status_ignored"),
+    }
+    .into_owned()
 }

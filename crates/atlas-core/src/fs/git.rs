@@ -2,7 +2,10 @@
 //! without spawning `git`. File statuses need the index, so those come from
 //! `git status`.
 
-use atlas_model::git::{GitFileStatus, GitHead, GitHeadKind, GitStatusMap, GitUpstream};
+use atlas_model::git::{
+    GitCommit, GitFileStatus, GitHead, GitHeadKind, GitLineChanges, GitPathInfo, GitStatusMap,
+    GitUpstream,
+};
 use std::path::{Path, PathBuf};
 
 /// HEAD of the nearest repository at or above `dir`.
@@ -55,18 +58,73 @@ fn parse_head(text: &str) -> Option<GitHeadKind> {
 /// Statuses of the whole worktree at `repo_root`. `None` when git is missing
 /// or fails.
 pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
-    let mut command = std::process::Command::new("git");
-    command
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let out = run_git(
+        repo_root,
+        &[
             "status",
             "--porcelain=v2",
             "--branch",
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
-        ])
+        ],
+    )?;
+    let mut map =
+        GitStatusMap::from_entries(repo_root.to_path_buf(), parse_status(repo_root, &out));
+    map.upstream = parse_upstream(&out);
+    Some(map)
+}
+
+/// Last commit and uncommitted line changes of a file or folder inside
+/// `repo_root`. `None` when git is missing or the path is outside the repo.
+pub fn path_info(repo_root: &Path, path: &Path) -> Option<GitPathInfo> {
+    let relative = path.strip_prefix(repo_root).ok()?;
+    let pathspec = if relative.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    // `--literal-pathspecs`: names like `[1].txt` are not globs.
+    let log = run_git(
+        repo_root,
+        &[
+            "--literal-pathspecs",
+            "log",
+            "-1",
+            "--format=%h%x00%an%x00%ct%x00%s",
+            "--",
+            &pathspec,
+        ],
+    )?;
+    let numstat = run_git(
+        repo_root,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "HEAD",
+            "--numstat",
+            "-z",
+            "--",
+            &pathspec,
+        ],
+    )?;
+    Some(GitPathInfo {
+        last_commit: parse_last_commit(&log),
+        changes: parse_numstat(&numstat),
+    })
+}
+
+/// Stdout of `git -C <repo_root> <args>`. `None` when git is missing or fails.
+fn run_git(repo_root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo_root)
+        .args(args)
         // Never fight the user's own git for `index.lock`.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(std::process::Stdio::null())
@@ -77,15 +135,54 @@ pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let output = command.output().ok()?;
-    if !output.status.success() {
-        return None;
+    output.status.success().then_some(output.stdout)
+}
+
+/// `git log -1 --format=%h%x00%an%x00%ct%x00%s`. Empty when the path has no
+/// history yet.
+fn parse_last_commit(out: &[u8]) -> Option<GitCommit> {
+    let text = String::from_utf8_lossy(out);
+    let mut fields = text.trim_end_matches(['\r', '\n']).split('\0');
+    let hash = fields.next().filter(|h| !h.is_empty())?.to_string();
+    let author = fields.next()?.to_string();
+    let time = fields.next()?.parse().ok()?;
+    let subject = fields.next().unwrap_or_default().to_string();
+    Some(GitCommit {
+        hash,
+        author,
+        time,
+        subject,
+    })
+}
+
+/// `git diff --numstat -z`, summed over every file so folders work. Binary
+/// files report `-` for both counts.
+fn parse_numstat(out: &[u8]) -> Option<GitLineChanges> {
+    let mut changes = GitLineChanges::default();
+    let mut any = false;
+    let mut records = out.split(|b| *b == 0).map(String::from_utf8_lossy);
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        // Renames leave the path empty and put old and new names in the next two.
+        if path.is_empty() {
+            records.next();
+            records.next();
+        }
+        any = true;
+        match (added.parse::<u32>(), removed.parse::<u32>()) {
+            (Ok(added), Ok(removed)) => {
+                changes.added = changes.added.saturating_add(added);
+                changes.removed = changes.removed.saturating_add(removed);
+            }
+            _ => changes.binary = true,
+        }
     }
-    let mut map = GitStatusMap::from_entries(
-        repo_root.to_path_buf(),
-        parse_status(repo_root, &output.stdout),
-    );
-    map.upstream = parse_upstream(&output.stdout);
-    Some(map)
+    any.then_some(changes)
 }
 
 /// The `# branch.upstream` and `# branch.ab +<ahead> -<behind>` headers that
@@ -282,6 +379,45 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs\0\
         );
         let no_upstream = b"# branch.oid abc\0# branch.head main\0? notes.txt\0";
         assert_eq!(parse_upstream(no_upstream), None);
+    }
+
+    #[test]
+    fn parse_last_commit_record() {
+        let out = b"a1b2c3d\0Jane Doe\01764580500\0fix: handle empty dirs\n";
+        assert_eq!(
+            parse_last_commit(out),
+            Some(GitCommit {
+                hash: "a1b2c3d".into(),
+                author: "Jane Doe".into(),
+                time: 1_764_580_500,
+                subject: "fix: handle empty dirs".into(),
+            })
+        );
+        assert_eq!(parse_last_commit(b""), None);
+    }
+
+    #[test]
+    fn parse_numstat_sums_files() {
+        let out = b"10\t2\tsrc/a.rs\0\
+2\t1\tsrc/b.rs\0\
+1\t0\t\0old.rs\0new.rs\0";
+        assert_eq!(
+            parse_numstat(out),
+            Some(GitLineChanges {
+                added: 13,
+                removed: 3,
+                binary: false,
+            })
+        );
+        assert_eq!(
+            parse_numstat(b"-\t-\tlogo.png\0"),
+            Some(GitLineChanges {
+                added: 0,
+                removed: 0,
+                binary: true,
+            })
+        );
+        assert_eq!(parse_numstat(b""), None);
     }
 
     #[test]

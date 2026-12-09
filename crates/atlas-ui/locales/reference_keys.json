@@ -4890,6 +4890,76 @@
     "es": "Rama remota: %{upstream} (%{ahead} por delante, %{behind} por detrás)"
   },
   {
+    "key": "inspector_git_status",
+    "en": "Git",
+    "es": "Git"
+  },
+  {
+    "key": "inspector_git_changes",
+    "en": "Changes",
+    "es": "Cambios"
+  },
+  {
+    "key": "inspector_git_binary",
+    "en": "Binary",
+    "es": "Binario"
+  },
+  {
+    "key": "inspector_git_commit",
+    "en": "Last commit",
+    "es": "Último commit"
+  },
+  {
+    "key": "inspector_git_author",
+    "en": "Author",
+    "es": "Autor"
+  },
+  {
+    "key": "inspector_git_date",
+    "en": "Committed",
+    "es": "Fecha del commit"
+  },
+  {
+    "key": "git_status_modified",
+    "en": "Modified",
+    "es": "Modificado"
+  },
+  {
+    "key": "git_status_added",
+    "en": "Added",
+    "es": "Añadido"
+  },
+  {
+    "key": "git_status_untracked",
+    "en": "Untracked",
+    "es": "Sin seguimiento"
+  },
+  {
+    "key": "git_status_renamed",
+    "en": "Renamed",
+    "es": "Renombrado"
+  },
+  {
+    "key": "git_status_copied",
+    "en": "Copied",
+    "es": "Copiado"
+  },
+  {
+    "key": "git_status_conflict",
+    "en": "Conflict",
+    "es": "Conflicto"
+  },
+  {
+    "key": "git_status_type_changed",
+    "en": "Type changed",
+    "es": "Tipo cambiado"
+  },
+  {
+    "key": "git_status_ignored",
+    "en": "Ignored",
+    "es": "Ignorado"
+  },
+  {
     "key": "cmd_paste_shortcut_title",
     "en": "Paste shortcut",
     "es": "Pegar acceso directo"

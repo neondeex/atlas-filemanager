@@ -52,6 +52,12 @@ pub enum BgResult {
         path: PathBuf,
         status: Option<std::sync::Arc<crate::git::GitStatusMap>>,
     },
+    /// Last commit and line changes for the previewed path.
+    GitPathInfo {
+        tab: TabId,
+        path: PathBuf,
+        git: Option<crate::git::GitPathInfo>,
+    },
     DirListTiming {
         tab: crate::pane::TabId,
         op_id: u64,

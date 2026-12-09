@@ -165,6 +165,17 @@ fn preview_fingerprint(app: &App) -> u64 {
         }
     }
     app.state.preview.metadata.get(&tab).hash(&mut hasher);
+    app.state.preview.git.get(&tab).hash(&mut hasher);
+    if app.state.settings.git_tools {
+        let git_status = app
+            .state
+            .tab_states
+            .get(&tab)
+            .and_then(|ts| ts.git_status.as_deref());
+        if let (Some(map), Some(path)) = (git_status, app.state.preview.paths.get(&tab)) {
+            map.get(path).hash(&mut hasher);
+        }
+    }
 
     if let Some(multi) = app.state.preview.multi.get(&tab) {
         1u8.hash(&mut hasher);
@@ -590,6 +601,7 @@ impl App {
         // empty; `result_paths` tells the renderers which file it belongs to.
         self.state.preview.paths.insert(tab, path.clone());
         self.state.preview.metadata.remove(&tab);
+        self.state.preview.git.remove(&tab);
         self.state.preview.multi.remove(&tab);
         let tx = self.tx.clone();
         if atlas_core::vault::live::is_private(&path) {
@@ -611,6 +623,7 @@ impl App {
         self.rt.spawn(async move {
             atlas_core::fs::preview::metadata::load(tab, metadata_path, metadata_tx).await;
         });
+        self.spawn_git_path_probe(tab, path.clone());
         let previewer = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1245,6 +1258,9 @@ impl App {
                     ext.to_uppercase(),
                 ));
             }
+            if self.state.settings.git_tools {
+                properties.extend(self.git_properties(&entry.path));
+            }
             if let Some((path, metadata)) =
                 self.state.preview.metadata.get(&self.state.focused_tile)
             {
@@ -1312,6 +1328,53 @@ impl App {
                     })),
             )
             .into_any_element()
+    }
+
+    /// Git workspace tool rows: status from the pane's `git status`, then the
+    /// line changes and last commit from the per-selection probe.
+    fn git_properties(&self, path: &Path) -> Vec<(String, String)> {
+        let tab = self.state.focused_tile;
+        let mut properties = Vec::new();
+        if let Some(status) = self
+            .state
+            .tab_states
+            .get(&tab)
+            .and_then(|ts| ts.git_status.as_deref())
+            .and_then(|map| map.get(path))
+        {
+            properties.push((
+                rust_i18n::t!("inspector_git_status").to_string(),
+                crate::ui::git_status::status_label(status),
+            ));
+        }
+        let Some((_, info)) = self.state.preview.git.get(&tab).filter(|(p, _)| p == path) else {
+            return properties;
+        };
+        if let Some(changes) = &info.changes {
+            properties.push((
+                rust_i18n::t!("inspector_git_changes").to_string(),
+                changes
+                    .label()
+                    .unwrap_or_else(|| rust_i18n::t!("inspector_git_binary").to_string()),
+            ));
+        }
+        if let Some(commit) = &info.last_commit {
+            properties.push((
+                rust_i18n::t!("inspector_git_commit").to_string(),
+                format!("{} {}", commit.hash, commit.subject),
+            ));
+            properties.push((
+                rust_i18n::t!("inspector_git_author").to_string(),
+                commit.author.clone(),
+            ));
+            if let Ok(secs) = u64::try_from(commit.time) {
+                properties.push((
+                    rust_i18n::t!("inspector_git_date").to_string(),
+                    format_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+                ));
+            }
+        }
+        properties
     }
 
     fn render_floating_preview_controls(

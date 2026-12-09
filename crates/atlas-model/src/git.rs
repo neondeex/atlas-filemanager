@@ -55,6 +55,42 @@ impl GitUpstream {
     }
 }
 
+/// The last commit touching a path, from `git log -1`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GitCommit {
+    pub hash: String,
+    pub author: String,
+    /// Committer time in Unix seconds.
+    pub time: i64,
+    pub subject: String,
+}
+
+/// Uncommitted line changes against HEAD, summed over a folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct GitLineChanges {
+    pub added: u32,
+    pub removed: u32,
+    /// Git has no line counts for binary files.
+    pub binary: bool,
+}
+
+impl GitLineChanges {
+    /// `+12 −3`, or `None` when only binary files changed.
+    pub fn label(&self) -> Option<String> {
+        (self.added > 0 || self.removed > 0 || !self.binary)
+            .then(|| format!("+{} −{}", self.added, self.removed))
+    }
+}
+
+/// What the inspector shows for one selected file or folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GitPathInfo {
+    /// `None` for paths with no history yet.
+    pub last_commit: Option<GitCommit>,
+    /// `None` when nothing changed since HEAD.
+    pub changes: Option<GitLineChanges>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitStatusMap {
     pub repo_root: PathBuf,
@@ -154,5 +190,18 @@ mod tests {
         assert_eq!(upstream(2, 0).label(), Some("↑2".into()));
         assert_eq!(upstream(0, 3).label(), Some("↓3".into()));
         assert_eq!(upstream(0, 0).label(), None);
+    }
+
+    #[test]
+    fn line_changes_label_hides_binary_only() {
+        let changes = |added, removed, binary| GitLineChanges {
+            added,
+            removed,
+            binary,
+        };
+        assert_eq!(changes(12, 3, false).label(), Some("+12 −3".into()));
+        assert_eq!(changes(0, 0, false).label(), Some("+0 −0".into()));
+        assert_eq!(changes(4, 0, true).label(), Some("+4 −0".into()));
+        assert_eq!(changes(0, 0, true).label(), None);
     }
 }
