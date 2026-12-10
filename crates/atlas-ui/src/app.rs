@@ -350,6 +350,12 @@ pub struct App {
     pub(crate) getting_started_profile_input: Option<Entity<InputState>>,
     /// Native input backing create/rename tag.
     pub(crate) create_tag_input: Option<Entity<InputState>>,
+    /// Open git overlay (commit, discard, branches, clone), if any.
+    pub(crate) git_overlay: Option<crate::ui::overlays::git_actions::GitOverlay>,
+    /// Main text field of the git overlay: commit message, branch filter or clone URL.
+    pub(crate) git_overlay_input: Option<Entity<InputState>>,
+    /// Destination folder field of the clone overlay.
+    pub(crate) git_clone_dest_input: Option<Entity<InputState>>,
     pub(crate) renaming_profile_idx: Option<usize>,
     pub(crate) settings_input: Option<Entity<InputState>>,
     pub(crate) theme_editor: Option<crate::ui::theme_editor::ThemeEditor>,

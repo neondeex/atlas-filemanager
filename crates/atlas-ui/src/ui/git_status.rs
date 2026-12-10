@@ -2,11 +2,11 @@
 //! a darker set on light themes so they stay readable; unchanged files keep
 //! the theme's text color.
 
-use atlas_model::git::{GitFileStatus, GitStatusMap};
+use atlas_model::git::{GitChangeKind, GitFileStatus, GitStatusMap};
 use gpui::{rgb, rgb_to_hsla, Hsla};
 use std::path::Path;
 
-fn status_color(status: GitFileStatus, dark: bool) -> Hsla {
+pub(crate) fn status_color(status: GitFileStatus, dark: bool) -> Hsla {
     rgb_to_hsla(rgb(if dark {
         match status {
             GitFileStatus::Modified => 0xE2B340,
@@ -42,6 +42,42 @@ pub(crate) fn name_color(
     status
         .and_then(|map| map.get(path))
         .map_or(fallback, |status| status_color(status, dark))
+}
+
+/// One-letter status code, as editors show it beside a file name: `U` for
+/// untracked and `!` for a conflict, unlike `git status --short`.
+pub(crate) fn status_letter(status: GitFileStatus) -> &'static str {
+    match status {
+        GitFileStatus::Modified => "M",
+        GitFileStatus::Added => "A",
+        GitFileStatus::Untracked => "U",
+        GitFileStatus::Renamed => "R",
+        GitFileStatus::Copied => "C",
+        GitFileStatus::Conflict => "!",
+        GitFileStatus::TypeChanged => "T",
+        GitFileStatus::Ignored => "I",
+    }
+}
+
+/// Color of deleted files and removed diff lines. Deleted files have no
+/// name color of their own; they share the conflict red.
+pub(crate) fn deleted_color(dark: bool) -> Hsla {
+    status_color(GitFileStatus::Conflict, dark)
+}
+
+/// Letter and color of a row in the Git window.
+pub(crate) fn change_badge(kind: GitChangeKind, dark: bool) -> (&'static str, Hsla) {
+    let status = match kind {
+        GitChangeKind::Modified => GitFileStatus::Modified,
+        GitChangeKind::Added => GitFileStatus::Added,
+        GitChangeKind::Deleted => return ("D", deleted_color(dark)),
+        GitChangeKind::Renamed => GitFileStatus::Renamed,
+        GitChangeKind::Copied => GitFileStatus::Copied,
+        GitChangeKind::TypeChanged => GitFileStatus::TypeChanged,
+        GitChangeKind::Untracked => GitFileStatus::Untracked,
+        GitChangeKind::Conflict => GitFileStatus::Conflict,
+    };
+    (status_letter(status), status_color(status, dark))
 }
 
 /// Localized status name for the inspector's Details.

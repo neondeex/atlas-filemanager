@@ -1247,6 +1247,7 @@ impl App {
             summary.push('\n');
             summary.push_str(&rust_i18n::t!("footer_listing_time", elapsed = elapsed));
         }
+        let branch_view = view.clone();
         let git_chip = self
             .state
             .tab_states
@@ -1277,8 +1278,20 @@ impl App {
                             .pr(crate::ui::rem_px(2.))
                             .gap_1()
                             .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(controls.hover))
+                            .active(move |s| s.bg(controls.pressed))
                             .text_xs()
                             .text_color(muted)
+                            .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
+                                cx.stop_propagation();
+                                branch_view.update(cx, |this, cx| {
+                                    this.activate_tab(pane_id);
+                                    this.process_actions([Action::OpenGitChanges]);
+                                    cx.notify();
+                                });
+                            })
                             .child(theme_icon(AtlasIcon::GitBranch, 12.0, muted, windows_theme))
                             .child(
                                 div()

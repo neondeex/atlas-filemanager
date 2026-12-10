@@ -35,6 +35,63 @@ pub enum GitFileStatus {
     Conflict,
 }
 
+/// How one file changed on one side of the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GitChangeKind {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    TypeChanged,
+    Untracked,
+    Conflict,
+}
+
+/// One row of the Git window: a file with changes in the index (`staged`) or
+/// in the worktree. A partly staged file has one of each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitChange {
+    pub path: PathBuf,
+    pub kind: GitChangeKind,
+    pub staged: bool,
+    /// Path before the rename or copy, for `Renamed` and `Copied`.
+    pub orig_path: Option<PathBuf>,
+}
+
+/// A git command that changed the repo (or read its remote), as it finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitWrite {
+    /// How many paths were asked for.
+    Staged(usize),
+    Unstaged(usize),
+    /// Lines added to `.gitignore`.
+    Ignored(usize),
+    /// Untracked files left for the trash.
+    Discarded {
+        trash: Vec<PathBuf>,
+    },
+    /// Short hash of the new commit.
+    Committed {
+        hash: String,
+        amend: bool,
+    },
+    SwitchedBranch(String),
+    Fetched,
+    Pulled,
+    RemoteUrl(String),
+    /// The new working tree is the result's `repo_root`.
+    Cloned,
+}
+
+/// A local or remote-tracking branch, from `git for-each-ref`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitBranch {
+    /// `main` for a local branch, `origin/main` for a remote one.
+    pub name: String,
+    pub remote: bool,
+}
+
 /// Commits the current branch is ahead of / behind its upstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitUpstream {

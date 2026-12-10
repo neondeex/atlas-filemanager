@@ -4960,6 +4960,326 @@
     "es": "Ignorado"
   },
   {
+    "key": "ctx_git",
+    "en": "Git",
+    "es": "Git"
+  },
+  {
+    "key": "git_stage",
+    "en": "Stage",
+    "es": "Preparar"
+  },
+  {
+    "key": "git_unstage",
+    "en": "Unstage",
+    "es": "Quitar de preparados"
+  },
+  {
+    "key": "git_discard",
+    "en": "Discard changes…",
+    "es": "Descartar cambios…"
+  },
+  {
+    "key": "git_ignore",
+    "en": "Add to .gitignore",
+    "es": "Añadir a .gitignore"
+  },
+  {
+    "key": "git_discard_title",
+    "en": "Discard changes?",
+    "es": "¿Descartar cambios?"
+  },
+  {
+    "key": "git_discard_body",
+    "en": "Uncommitted changes to these items will be lost. Untracked files are moved to the trash.",
+    "es": "Se perderán los cambios sin confirmar de estos elementos. Los archivos sin seguimiento se moverán a la papelera."
+  },
+  {
+    "key": "git_discard_confirm",
+    "en": "Discard",
+    "es": "Descartar"
+  },
+  {
+    "key": "git_commit_placeholder",
+    "en": "Describe your changes",
+    "es": "Describe tus cambios"
+  },
+  {
+    "key": "git_commit_amend",
+    "en": "Amend last commit",
+    "es": "Modificar el último commit"
+  },
+  {
+    "key": "git_commit_button",
+    "en": "Commit",
+    "es": "Confirmar"
+  },
+  {
+    "key": "git_no_changes",
+    "en": "No changes",
+    "es": "Sin cambios"
+  },
+  {
+    "key": "git_branches_title",
+    "en": "Switch branch",
+    "es": "Cambiar de rama"
+  },
+  {
+    "key": "git_branches_placeholder",
+    "en": "Filter branches",
+    "es": "Filtrar ramas"
+  },
+  {
+    "key": "git_branches_loading",
+    "en": "Loading branches…",
+    "es": "Cargando ramas…"
+  },
+  {
+    "key": "git_branches_empty",
+    "en": "No matching branches",
+    "es": "No hay ramas que coincidan"
+  },
+  {
+    "key": "git_branches_local",
+    "en": "Local",
+    "es": "Locales"
+  },
+  {
+    "key": "git_branches_remote",
+    "en": "Remote",
+    "es": "Remotas"
+  },
+  {
+    "key": "git_branch_current",
+    "en": "current",
+    "es": "actual"
+  },
+  {
+    "key": "git_clone_title",
+    "en": "Clone repository",
+    "es": "Clonar repositorio"
+  },
+  {
+    "key": "git_clone_url",
+    "en": "Repository URL",
+    "es": "URL del repositorio"
+  },
+  {
+    "key": "git_clone_dest",
+    "en": "Destination folder",
+    "es": "Carpeta de destino"
+  },
+  {
+    "key": "git_clone_note",
+    "en": "Progress is shown in the transfers bar.",
+    "es": "El progreso se muestra en la barra de transferencias."
+  },
+  {
+    "key": "git_clone_button",
+    "en": "Clone",
+    "es": "Clonar"
+  },
+  {
+    "key": "git_open_changes",
+    "en": "Changes and commit…",
+    "es": "Cambios y confirmación…"
+  },
+  {
+    "key": "git_changes_unstaged",
+    "en": "Unstaged changes (%{count})",
+    "es": "Cambios sin preparar (%{count})"
+  },
+  {
+    "key": "git_changes_staged",
+    "en": "Staged changes (%{count})",
+    "es": "Cambios preparados (%{count})"
+  },
+  {
+    "key": "git_stage_all",
+    "en": "Stage all",
+    "es": "Preparar todo"
+  },
+  {
+    "key": "git_unstage_all",
+    "en": "Unstage all",
+    "es": "Quitar todo de preparados"
+  },
+  {
+    "key": "git_changes_rescan",
+    "en": "Rescan",
+    "es": "Volver a leer"
+  },
+  {
+    "key": "git_changes_loading",
+    "en": "Reading changes…",
+    "es": "Leyendo cambios…"
+  },
+  {
+    "key": "git_fetch",
+    "en": "Fetch",
+    "es": "Fetch"
+  },
+  {
+    "key": "git_pull",
+    "en": "Pull",
+    "es": "Pull"
+  },
+  {
+    "key": "git_diff_select",
+    "en": "Select a file to see its changes",
+    "es": "Selecciona un archivo para ver sus cambios"
+  },
+  {
+    "key": "git_diff_loading",
+    "en": "Loading diff…",
+    "es": "Cargando diff…"
+  },
+  {
+    "key": "git_diff_empty",
+    "en": "No text changes",
+    "es": "Sin cambios de texto"
+  },
+  {
+    "key": "git_diff_more",
+    "en": "… %{count} more lines",
+    "es": "… %{count} líneas más"
+  },
+  {
+    "key": "git_side_staged",
+    "en": "Staged",
+    "es": "Preparado"
+  },
+  {
+    "key": "git_side_unstaged",
+    "en": "Unstaged",
+    "es": "Sin preparar"
+  },
+  {
+    "key": "git_staged_done",
+    "en": "Staged %{count} items",
+    "es": "%{count} elementos preparados"
+  },
+  {
+    "key": "git_unstaged_done",
+    "en": "Unstaged %{count} items",
+    "es": "%{count} elementos quitados de preparados"
+  },
+  {
+    "key": "git_ignored_done",
+    "en": "Added %{count} entries to .gitignore",
+    "es": "%{count} entradas añadidas a .gitignore"
+  },
+  {
+    "key": "git_ignored_none",
+    "en": "Already in .gitignore",
+    "es": "Ya está en .gitignore"
+  },
+  {
+    "key": "git_commit_done",
+    "en": "Committed %{hash}",
+    "es": "Commit %{hash} creado"
+  },
+  {
+    "key": "git_amend_done",
+    "en": "Amended the last commit: %{hash}",
+    "es": "Último commit modificado: %{hash}"
+  },
+  {
+    "key": "git_switch_done",
+    "en": "Switched to %{branch}",
+    "es": "Cambiado a %{branch}"
+  },
+  {
+    "key": "git_fetch_done",
+    "en": "Fetched from the remote",
+    "es": "Fetch del remoto completado"
+  },
+  {
+    "key": "git_pull_done",
+    "en": "Pulled the latest changes",
+    "es": "Últimos cambios descargados"
+  },
+  {
+    "key": "git_remote_copied",
+    "en": "Copied %{url}",
+    "es": "%{url} copiado"
+  },
+  {
+    "key": "git_clone_done",
+    "en": "Cloned into %{path}",
+    "es": "Clonado en %{path}"
+  },
+  {
+    "key": "cmd_git_changes_title",
+    "en": "Git: Changes and commit…",
+    "es": "Git: Cambios y confirmación…"
+  },
+  {
+    "key": "cmd_git_changes_desc",
+    "en": "Opens the Git window to stage changes and commit them.",
+    "es": "Abre la ventana de Git para preparar y confirmar cambios."
+  },
+  {
+    "key": "cmd_git_branch_title",
+    "en": "Git: Switch branch…",
+    "es": "Git: Cambiar de rama…"
+  },
+  {
+    "key": "cmd_git_branch_desc",
+    "en": "Lists the repository's branches to switch to.",
+    "es": "Muestra las ramas del repositorio para cambiar a una."
+  },
+  {
+    "key": "cmd_git_fetch_title",
+    "en": "Git: Fetch",
+    "es": "Git: Fetch"
+  },
+  {
+    "key": "cmd_git_fetch_desc",
+    "en": "Downloads new commits from the remote without changing files.",
+    "es": "Descarga commits nuevos del remoto sin cambiar archivos."
+  },
+  {
+    "key": "cmd_git_pull_title",
+    "en": "Git: Pull",
+    "es": "Git: Pull"
+  },
+  {
+    "key": "cmd_git_pull_desc",
+    "en": "Fetches and fast-forwards the current branch.",
+    "es": "Trae cambios y avanza la rama actual."
+  },
+  {
+    "key": "cmd_git_clone_title",
+    "en": "Git: Clone repository…",
+    "es": "Git: Clonar repositorio…"
+  },
+  {
+    "key": "cmd_git_clone_desc",
+    "en": "Clones a repository into a folder.",
+    "es": "Clona un repositorio en una carpeta."
+  },
+  {
+    "key": "cmd_git_open_root_title",
+    "en": "Git: Open repository root",
+    "es": "Git: Abrir raíz del repositorio"
+  },
+  {
+    "key": "cmd_git_open_root_desc",
+    "en": "Goes to the top folder of the current repository.",
+    "es": "Va a la carpeta superior del repositorio actual."
+  },
+  {
+    "key": "cmd_git_copy_remote_title",
+    "en": "Git: Copy remote URL",
+    "es": "Git: Copiar URL del remoto"
+  },
+  {
+    "key": "cmd_git_copy_remote_desc",
+    "en": "Copies the URL of the origin remote.",
+    "es": "Copia la URL del remoto origin."
+  },
+  {
     "key": "cmd_paste_shortcut_title",
     "en": "Paste shortcut",
     "es": "Pegar acceso directo"

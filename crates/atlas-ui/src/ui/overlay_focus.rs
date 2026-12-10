@@ -56,6 +56,7 @@ pub(crate) enum OverlayClaim {
     RenamingProfile,
     GettingStarted,
     CreatingTag,
+    Git,
     #[cfg(feature = "provider-host")]
     CloudAdd,
     #[cfg(feature = "provider-host")]
@@ -125,6 +126,9 @@ impl App {
         }
         if self.state.profile_ui.creating_tag {
             return Some(OverlayClaim::CreatingTag);
+        }
+        if self.git_overlay.is_some() {
+            return Some(OverlayClaim::Git);
         }
         #[cfg(feature = "provider-host")]
         if self.state.cloud.show_add_dialog {
@@ -271,6 +275,7 @@ impl App {
                 }
             }
             OverlayClaim::CreatingTag => Some(self.create_tag_focus(window, cx)),
+            OverlayClaim::Git => Some(self.git_overlay_focus(window, cx)),
             #[cfg(feature = "provider-host")]
             OverlayClaim::CloudAdd => Some(self.cloud_add_focus(window, cx)),
             #[cfg(feature = "provider-host")]

@@ -208,6 +208,22 @@ impl App {
                     self.refresh_all_git();
                     atlas_core::util::config::save_settings(&self.state.settings);
                 }
+                action @ (Action::GitStage(_)
+                | Action::GitUnstage(_)
+                | Action::GitIgnore(_)
+                | Action::OpenGitDiscard(_)
+                | Action::GitDiscard(_)
+                | Action::OpenGitChanges
+                | Action::GitCommit { .. }
+                | Action::OpenGitBranches
+                | Action::GitSwitchBranch(_)
+                | Action::GitFetch
+                | Action::GitPull
+                | Action::OpenGitClone
+                | Action::GitClone { .. }
+                | Action::GitOpenRepoRoot
+                | Action::GitCopyRemoteUrl
+                | Action::CloseGitOverlay) => self.handle_git_action(action),
                 Action::ToggleSidebar => {
                     self.state.settings.show_sidebar = !self.state.settings.show_sidebar;
                     atlas_core::util::config::save_settings(&self.state.settings);
@@ -1961,7 +1977,11 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let text = atlas_core::util::display::clipboard_path_text(paths);
+        self.copy_text(atlas_core::util::display::clipboard_path_text(paths));
+    }
+
+    /// Put plain text on the OS clipboard.
+    pub(crate) fn copy_text(&mut self, text: String) {
         #[cfg(target_os = "linux")]
         if self.clipboard_through_gpui() {
             self.queue_os_clipboard(crate::app::ops::OsClipboardOp::Write(

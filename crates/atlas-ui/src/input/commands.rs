@@ -154,6 +154,17 @@ pub(crate) const COMMANDS: &[CommandMeta] = &[
     CommandMeta::remappable("sys.palette", Some("ctrl-shift-p")),
     CommandMeta::remappable("sys.settings", Some("ctrl-,")),
     CommandMeta::remappable("sys.guide", Some("f1")),
+    CommandMeta::remappable("git.stage", None),
+    CommandMeta::remappable("git.unstage", None),
+    CommandMeta::remappable("git.discard", None),
+    CommandMeta::remappable("git.ignore", None),
+    CommandMeta::remappable("git.changes", None),
+    CommandMeta::remappable("git.branch", None),
+    CommandMeta::remappable("git.fetch", None),
+    CommandMeta::remappable("git.pull", None),
+    CommandMeta::remappable("git.clone", None),
+    CommandMeta::remappable("git.open-root", None),
+    CommandMeta::remappable("git.copy-remote", None),
 ];
 
 pub(crate) fn command_meta(command_id: &str) -> Option<&'static CommandMeta> {

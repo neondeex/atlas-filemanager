@@ -3115,6 +3115,64 @@ impl App {
             ),
         ];
 
+        // Git: only while the git tool is on; repo commands need a repository.
+        let mut git = Vec::new();
+        if self.state.settings.git_tools {
+            if self.focused_git_head().is_some() {
+                git.extend([
+                    CommandDef::new(
+                        "git.changes",
+                        rust_i18n::t!("cmd_git_changes_title"),
+                        rust_i18n::t!("cmd_git_changes_desc"),
+                        AtlasIcon::Check,
+                        Action::OpenGitChanges,
+                    ),
+                    CommandDef::new(
+                        "git.branch",
+                        rust_i18n::t!("cmd_git_branch_title"),
+                        rust_i18n::t!("cmd_git_branch_desc"),
+                        AtlasIcon::GitBranch,
+                        Action::OpenGitBranches,
+                    ),
+                    CommandDef::new(
+                        "git.fetch",
+                        rust_i18n::t!("cmd_git_fetch_title"),
+                        rust_i18n::t!("cmd_git_fetch_desc"),
+                        AtlasIcon::ArrowDown,
+                        Action::GitFetch,
+                    ),
+                    CommandDef::new(
+                        "git.pull",
+                        rust_i18n::t!("cmd_git_pull_title"),
+                        rust_i18n::t!("cmd_git_pull_desc"),
+                        AtlasIcon::TrayArrowDown,
+                        Action::GitPull,
+                    ),
+                    CommandDef::new(
+                        "git.open-root",
+                        rust_i18n::t!("cmd_git_open_root_title"),
+                        rust_i18n::t!("cmd_git_open_root_desc"),
+                        AtlasIcon::FolderOpen,
+                        Action::GitOpenRepoRoot,
+                    ),
+                    CommandDef::new(
+                        "git.copy-remote",
+                        rust_i18n::t!("cmd_git_copy_remote_title"),
+                        rust_i18n::t!("cmd_git_copy_remote_desc"),
+                        AtlasIcon::Copy,
+                        Action::GitCopyRemoteUrl,
+                    ),
+                ]);
+            }
+            git.push(CommandDef::new(
+                "git.clone",
+                rust_i18n::t!("cmd_git_clone_title"),
+                rust_i18n::t!("cmd_git_clone_desc"),
+                AtlasIcon::Download,
+                Action::OpenGitClone,
+            ));
+        }
+
         vec![
             (
                 "tabs",
@@ -3169,6 +3227,12 @@ impl App {
                 rust_i18n::t!("palette_cat_ext").into(),
                 AtlasIcon::PuzzlePiece,
                 ext,
+            ),
+            (
+                "git",
+                rust_i18n::t!("ctx_git").into(),
+                AtlasIcon::GitBranch,
+                git,
             ),
             (
                 "system",

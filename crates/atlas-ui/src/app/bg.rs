@@ -993,6 +993,27 @@ impl App {
                         self.spawn_git_probes(tab);
                     }
                 }
+                BgResult::GitBranches {
+                    repo_root,
+                    branches,
+                } => self.git_branches_loaded(&repo_root, branches),
+                BgResult::GitChanges { repo_root, changes } => {
+                    self.git_changes_loaded(&repo_root, changes);
+                }
+                BgResult::GitDiff {
+                    repo_root,
+                    path,
+                    staged,
+                    diff,
+                } => self.git_diff_loaded(&repo_root, &path, staged, diff),
+                BgResult::GitActionDone {
+                    repo_root,
+                    op,
+                    result,
+                } => {
+                    self.git_action_done(repo_root, op, result);
+                    info.notify_all = true;
+                }
                 BgResult::GitPathInfo { tab, path, git } => {
                     // Dropped once the selection moved on or the git tool was switched off.
                     if !self.state.settings.git_tools
