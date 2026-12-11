@@ -630,8 +630,12 @@ impl App {
     ) -> AnyElement {
         let c = {
             let t = cx.theme();
+            // Diffs and file lists are dense text: keep the glass surface nearly
+            // solid so the workspace behind does not bleed through.
+            let mut popover = t.popover;
+            popover.alpha = popover.alpha.max(0.96);
             Colors {
-                popover: t.popover,
+                popover,
                 fg: t.popover_foreground,
                 muted: t.muted_foreground,
                 border: t.border,
