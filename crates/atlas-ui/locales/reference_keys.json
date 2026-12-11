@@ -4882,12 +4882,12 @@
   {
     "key": "git_branch_tooltip",
     "en": "Git branch: %{branch}\nRepository: %{root}",
-    "es": "Rama de Git: %{branch}\nRepositorio: %{root}"
+    "es": "Branch de Git: %{branch}\nRepository: %{root}"
   },
   {
     "key": "git_upstream_tooltip",
     "en": "Upstream: %{upstream} (%{ahead} ahead, %{behind} behind)",
-    "es": "Rama remota: %{upstream} (%{ahead} por delante, %{behind} por detrás)"
+    "es": "Upstream: %{upstream} (%{ahead} por delante, %{behind} por detrás)"
   },
   {
     "key": "inspector_git_status",
@@ -4932,7 +4932,7 @@
   {
     "key": "git_status_untracked",
     "en": "Untracked",
-    "es": "Sin seguimiento"
+    "es": "Untracked"
   },
   {
     "key": "git_status_renamed",
@@ -4967,12 +4967,12 @@
   {
     "key": "git_stage",
     "en": "Stage",
-    "es": "Preparar"
+    "es": "Stage"
   },
   {
     "key": "git_unstage",
     "en": "Unstage",
-    "es": "Quitar de preparados"
+    "es": "Unstage"
   },
   {
     "key": "git_discard",
@@ -4992,7 +4992,7 @@
   {
     "key": "git_discard_body",
     "en": "Uncommitted changes to these items will be lost. Untracked files are moved to the trash.",
-    "es": "Se perderán los cambios sin confirmar de estos elementos. Los archivos sin seguimiento se moverán a la papelera."
+    "es": "Se perderán los cambios sin commit de estos elementos. Los archivos untracked se moverán a la papelera."
   },
   {
     "key": "git_discard_confirm",
@@ -5002,7 +5002,7 @@
   {
     "key": "git_commit_placeholder",
     "en": "Commit message (Ctrl+Enter to commit)",
-    "es": "Mensaje del commit (Ctrl+Enter para confirmar)"
+    "es": "Mensaje del commit (Ctrl+Enter para hacer commit)"
   },
   {
     "key": "git_commit_amend",
@@ -5012,7 +5012,7 @@
   {
     "key": "git_commit_button",
     "en": "Commit",
-    "es": "Confirmar"
+    "es": "Commit"
   },
   {
     "key": "git_no_changes",
@@ -5022,22 +5022,22 @@
   {
     "key": "git_branches_title",
     "en": "Switch branch",
-    "es": "Cambiar de rama"
+    "es": "Cambiar de branch"
   },
   {
     "key": "git_branches_placeholder",
     "en": "Filter branches",
-    "es": "Filtrar ramas"
+    "es": "Filtrar branches"
   },
   {
     "key": "git_branches_loading",
     "en": "Loading branches…",
-    "es": "Cargando ramas…"
+    "es": "Cargando branches…"
   },
   {
     "key": "git_branches_empty",
     "en": "No matching branches",
-    "es": "No hay ramas que coincidan"
+    "es": "No hay branches que coincidan"
   },
   {
     "key": "git_branches_local",
@@ -5047,7 +5047,7 @@
   {
     "key": "git_branches_remote",
     "en": "Remote",
-    "es": "Remotas"
+    "es": "Remote"
   },
   {
     "key": "git_branch_current",
@@ -5057,12 +5057,12 @@
   {
     "key": "git_clone_title",
     "en": "Clone repository",
-    "es": "Clonar repositorio"
+    "es": "Clonar repository"
   },
   {
     "key": "git_clone_url",
     "en": "Repository URL",
-    "es": "URL del repositorio"
+    "es": "URL del repository"
   },
   {
     "key": "git_clone_dest",
@@ -5082,27 +5082,27 @@
   {
     "key": "git_open_changes",
     "en": "Changes and commit…",
-    "es": "Cambios y confirmación…"
+    "es": "Cambios y commit…"
   },
   {
     "key": "git_changes_unstaged",
     "en": "Unstaged changes (%{count})",
-    "es": "Cambios sin preparar (%{count})"
+    "es": "Cambios unstaged (%{count})"
   },
   {
     "key": "git_changes_staged",
     "en": "Staged changes (%{count})",
-    "es": "Cambios preparados (%{count})"
+    "es": "Cambios staged (%{count})"
   },
   {
     "key": "git_stage_all",
     "en": "Stage all",
-    "es": "Preparar todo"
+    "es": "Stage de todo"
   },
   {
     "key": "git_unstage_all",
     "en": "Unstage all",
-    "es": "Quitar todo de preparados"
+    "es": "Unstage de todo"
   },
   {
     "key": "git_changes_rescan",
@@ -5147,22 +5147,22 @@
   {
     "key": "git_side_staged",
     "en": "Staged",
-    "es": "Preparado"
+    "es": "Staged"
   },
   {
     "key": "git_side_unstaged",
     "en": "Unstaged",
-    "es": "Sin preparar"
+    "es": "Unstaged"
   },
   {
     "key": "git_staged_done",
     "en": "Staged %{count} items",
-    "es": "%{count} elementos preparados"
+    "es": "%{count} elementos añadidos a stage"
   },
   {
     "key": "git_unstaged_done",
     "en": "Unstaged %{count} items",
-    "es": "%{count} elementos quitados de preparados"
+    "es": "%{count} elementos quitados de stage"
   },
   {
     "key": "git_ignored_done",
@@ -5192,7 +5192,7 @@
   {
     "key": "git_fetch_done",
     "en": "Fetched from the remote",
-    "es": "Fetch del remoto completado"
+    "es": "Fetch del remote completado"
   },
   {
     "key": "git_pull_done",
@@ -5212,22 +5212,22 @@
   {
     "key": "cmd_git_changes_title",
     "en": "Git: Changes and commit…",
-    "es": "Git: Cambios y confirmación…"
+    "es": "Git: Cambios y commit…"
   },
   {
     "key": "cmd_git_changes_desc",
     "en": "Opens the Git window to stage changes and commit them.",
-    "es": "Abre la ventana de Git para preparar y confirmar cambios."
+    "es": "Abre la ventana de Git para hacer stage y commit de los cambios."
   },
   {
     "key": "cmd_git_branch_title",
     "en": "Git: Switch branch…",
-    "es": "Git: Cambiar de rama…"
+    "es": "Git: Cambiar de branch…"
   },
   {
     "key": "cmd_git_branch_desc",
     "en": "Lists the repository's branches to switch to.",
-    "es": "Muestra las ramas del repositorio para cambiar a una."
+    "es": "Muestra los branches del repository para cambiar a uno."
   },
   {
     "key": "cmd_git_fetch_title",
@@ -5237,7 +5237,7 @@
   {
     "key": "cmd_git_fetch_desc",
     "en": "Downloads new commits from the remote without changing files.",
-    "es": "Descarga commits nuevos del remoto sin cambiar archivos."
+    "es": "Descarga commits nuevos del remote sin cambiar archivos."
   },
   {
     "key": "cmd_git_pull_title",
@@ -5247,42 +5247,42 @@
   {
     "key": "cmd_git_pull_desc",
     "en": "Fetches and fast-forwards the current branch.",
-    "es": "Trae cambios y avanza la rama actual."
+    "es": "Hace fetch y fast-forward del branch actual."
   },
   {
     "key": "cmd_git_clone_title",
     "en": "Git: Clone repository…",
-    "es": "Git: Clonar repositorio…"
+    "es": "Git: Clonar repository…"
   },
   {
     "key": "cmd_git_clone_desc",
     "en": "Clones a repository into a folder.",
-    "es": "Clona un repositorio en una carpeta."
+    "es": "Clona un repository en una carpeta."
   },
   {
     "key": "cmd_git_open_root_title",
     "en": "Git: Open repository root",
-    "es": "Git: Abrir raíz del repositorio"
+    "es": "Git: Abrir raíz del repository"
   },
   {
     "key": "cmd_git_open_root_desc",
     "en": "Goes to the top folder of the current repository.",
-    "es": "Va a la carpeta superior del repositorio actual."
+    "es": "Va a la carpeta superior del repository actual."
   },
   {
     "key": "cmd_git_copy_remote_title",
     "en": "Git: Copy remote URL",
-    "es": "Git: Copiar URL del remoto"
+    "es": "Git: Copiar URL del remote"
   },
   {
     "key": "cmd_git_copy_remote_desc",
     "en": "Copies the URL of the origin remote.",
-    "es": "Copia la URL del remoto origin."
+    "es": "Copia la URL del remote origin."
   },
   {
     "key": "git_detached",
     "en": "%{sha} (detached)",
-    "es": "%{sha} (desacoplado)"
+    "es": "%{sha} (detached)"
   },
   {
     "key": "palette_cat_git",
@@ -5297,27 +5297,27 @@
   {
     "key": "git_push_done",
     "en": "Pushed to the remote",
-    "es": "Push al remoto completado"
+    "es": "Push al remote completado"
   },
   {
     "key": "git_branch_create",
     "en": "Create branch “%{name}”",
-    "es": "Crear rama «%{name}»"
+    "es": "Crear branch «%{name}»"
   },
   {
     "key": "git_branch_created",
     "en": "Created and switched to %{branch}",
-    "es": "Rama %{branch} creada y activada"
+    "es": "Branch %{branch} creado y activado"
   },
   {
     "key": "git_stage_none",
     "en": "Nothing to stage",
-    "es": "Nada que preparar"
+    "es": "Nada para hacer stage"
   },
   {
     "key": "git_unstage_none",
     "en": "Nothing staged",
-    "es": "No hay nada preparado"
+    "es": "No hay nada en stage"
   },
   {
     "key": "cmd_git_push_title",
@@ -5327,12 +5327,12 @@
   {
     "key": "cmd_git_push_desc",
     "en": "Uploads the current branch's commits to its remote.",
-    "es": "Sube los commits de la rama actual a su remoto."
+    "es": "Sube los commits del branch actual a su remote."
   },
   {
     "key": "cmd_git_stage_title",
     "en": "Git: Stage",
-    "es": "Git: Preparar"
+    "es": "Git: Stage"
   },
   {
     "key": "cmd_git_stage_desc",
@@ -5342,7 +5342,7 @@
   {
     "key": "cmd_git_unstage_title",
     "en": "Git: Unstage",
-    "es": "Git: Quitar de preparados"
+    "es": "Git: Unstage"
   },
   {
     "key": "cmd_git_unstage_desc",
@@ -5357,7 +5357,7 @@
   {
     "key": "cmd_git_discard_desc",
     "en": "Throws away uncommitted changes to the selected items.",
-    "es": "Elimina los cambios sin confirmar de los elementos seleccionados."
+    "es": "Elimina los cambios sin commit de los elementos seleccionados."
   },
   {
     "key": "cmd_git_ignore_title",
@@ -5367,7 +5367,7 @@
   {
     "key": "cmd_git_ignore_desc",
     "en": "Adds the selected items to the repository's .gitignore.",
-    "es": "Añade los elementos seleccionados al .gitignore del repositorio."
+    "es": "Añade los elementos seleccionados al .gitignore del repository."
   },
   {
     "key": "cmd_paste_shortcut_title",
