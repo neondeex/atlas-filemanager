@@ -1258,7 +1258,7 @@ impl App {
                     .map(|head| (head, ts.git_status.as_ref()))
             })
             .map(|(head, status)| {
-                let branch = head.label();
+                let branch = crate::ui::git_status::head_label(head);
                 let repo_root = head.repo_root.clone();
                 let tip_branch = branch.clone();
                 // The status map outlives navigation: only trust it for this repo.

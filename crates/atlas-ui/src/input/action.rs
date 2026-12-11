@@ -196,8 +196,11 @@ pub enum Action {
     },
     OpenGitBranches,
     GitSwitchBranch(atlas_model::git::GitBranch),
+    /// Create a branch at HEAD and switch to it.
+    GitCreateBranch(String),
     GitFetch,
     GitPull,
+    GitPush,
     OpenGitClone,
     GitClone {
         url: String,

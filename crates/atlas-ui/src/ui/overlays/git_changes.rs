@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::input::action::Action;
 use crate::ui::icons::{icon, AtlasIcon};
 use atlas_model::app_state::BgResult;
-use atlas_model::git::{GitChange, GitChangeKind, GitFileStatus};
+use atlas_model::git::{GitChangeKind, GitFileStatus, GitWorktree};
 use gpui::prelude::*;
 use gpui::ColorExt as _;
 use gpui::{div, px, AnyElement, Context, KeyDownEvent, MouseButton, SharedString, Window};
@@ -26,9 +26,12 @@ const LISTS_W: f32 = 340.;
 
 pub(crate) struct GitChangesView {
     pub(super) repo_root: PathBuf,
+    /// Branch or detached hash; read again with every scan.
     branch: String,
     /// `↑2 ↓1` against the upstream, when there is one.
     upstream: Option<String>,
+    /// Message of the last commit: what Amend starts from.
+    last_message: Option<String>,
     /// `None` while `git status` runs.
     rows: Option<Vec<ChangeRow>>,
     /// Selected row: path and side (`true` = staged).
@@ -46,6 +49,8 @@ struct ChangeRow {
     staged: bool,
     /// Side git reported the row on; the diff is read from there.
     git_staged: bool,
+    /// Path before the rename or copy.
+    orig_path: Option<PathBuf>,
 }
 
 impl GitChangesView {
@@ -204,13 +209,15 @@ impl App {
         let Some(head) = self.focused_git_head() else {
             return;
         };
+        // What the pane knows already, until the window's own scan arrives.
         let upstream = self
             .focused_git_status(&head.repo_root)
             .and_then(|status| status.upstream.as_ref().and_then(|u| u.label()));
         self.open_git_overlay(GitOverlay::Changes(Box::new(GitChangesView {
-            branch: head.label(),
+            branch: crate::ui::git_status::head_label(&head),
             repo_root: head.repo_root,
             upstream,
+            last_message: None,
             rows: None,
             selected: None,
             diff: None,
@@ -231,9 +238,10 @@ impl App {
         self.refresh_git_changes(&repo_root);
     }
 
-    /// Read the changes again after a write to `repo_root`; the rows on screen
-    /// stay until the new ones arrive.
-    pub(super) fn refresh_git_changes(&mut self, repo_root: &Path) {
+    /// Read the changes again after a write to `repo_root`, a save inside it
+    /// or the app coming back to the front; the rows on screen stay until the
+    /// new ones arrive.
+    pub(crate) fn refresh_git_changes(&mut self, repo_root: &Path) {
         let Some(GitOverlay::Changes(view)) = self.git_overlay.as_ref() else {
             return;
         };
@@ -243,28 +251,48 @@ impl App {
         let repo_root = repo_root.to_path_buf();
         let tx = self.tx.clone();
         self.rt.spawn_blocking(move || {
-            let changes = atlas_core::fs::git::changes(&repo_root);
-            let _ = tx.send(BgResult::GitChanges { repo_root, changes });
+            let worktree = atlas_core::fs::git::worktree(&repo_root);
+            let _ = tx.send(BgResult::GitChanges {
+                repo_root,
+                worktree,
+            });
         });
     }
 
+    /// `refresh_git_changes` for whatever repository the open window shows.
+    pub(crate) fn refresh_open_git_changes(&mut self) {
+        let Some(GitOverlay::Changes(view)) = self.git_overlay.as_ref() else {
+            return;
+        };
+        let repo_root = view.repo_root.clone();
+        self.refresh_git_changes(&repo_root);
+    }
+
     /// Changes arrived; dropped when the window closed or moved on.
-    pub(crate) fn git_changes_loaded(&mut self, root: &Path, changes: Option<Vec<GitChange>>) {
+    pub(crate) fn git_changes_loaded(&mut self, root: &Path, worktree: Option<GitWorktree>) {
         let Some(GitOverlay::Changes(view)) = self.git_overlay.as_mut() else {
             return;
         };
         if view.repo_root != root {
             return;
         }
+        // Git failed: an empty window, the header as it was.
+        let worktree = worktree.unwrap_or_default();
+        if let Some(head) = &worktree.head {
+            view.branch = crate::ui::git_status::head_label(head);
+            view.upstream = worktree.upstream.as_ref().and_then(|u| u.label());
+        }
+        view.last_message = worktree.last_message;
         view.rows = Some(
-            changes
-                .unwrap_or_default()
+            worktree
+                .changes
                 .into_iter()
                 .map(|change| ChangeRow {
                     path: change.path,
                     kind: change.kind,
                     staged: change.staged,
                     git_staged: change.staged,
+                    orig_path: change.orig_path,
                 })
                 .collect(),
         );
@@ -306,12 +334,22 @@ impl App {
             view.diff = None;
             return;
         };
-        let Some((git_staged, untracked)) = view
+        let Some((git_staged, untracked, renamed_from)) = view
             .rows
             .iter()
             .flatten()
             .find(|row| row.path == path && row.staged == side)
-            .map(|row| (row.git_staged, row.kind == GitChangeKind::Untracked))
+            .map(|row| {
+                let renamed_from = row
+                    .orig_path
+                    .clone()
+                    .filter(|_| row.kind == GitChangeKind::Renamed);
+                (
+                    row.git_staged,
+                    row.kind == GitChangeKind::Untracked,
+                    renamed_from,
+                )
+            })
         else {
             view.diff = None;
             return;
@@ -335,7 +373,7 @@ impl App {
             let diff = if untracked {
                 atlas_core::fs::git::untracked_diff(&path)
             } else {
-                atlas_core::fs::git::diff(&repo_root, &path, git_staged)
+                atlas_core::fs::git::diff(&repo_root, &path, renamed_from.as_deref(), git_staged)
             };
             let _ = tx.send(BgResult::GitDiff {
                 repo_root,
@@ -353,6 +391,28 @@ impl App {
         self.request_git_diff(false);
     }
 
+    /// Amend starts from the last commit's message when nothing is typed yet;
+    /// switching it off again clears that message if it is still untouched.
+    fn git_toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(GitOverlay::Changes(view)) = self.git_overlay.as_mut() else {
+            return;
+        };
+        view.amend = !view.amend;
+        let (amend, last) = (view.amend, view.last_message.clone());
+        let (Some(last), Some(input)) = (last, self.git_overlay_input.clone()) else {
+            return;
+        };
+        let typed = input.read(cx).value().to_string();
+        let replace = if amend {
+            typed.trim().is_empty().then_some(last)
+        } else {
+            (typed == last).then(String::new)
+        };
+        if let Some(text) = replace {
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+    }
+
     /// Stage or unstage `path` (every row when `None`) in git.
     fn git_changes_move(&mut self, path: Option<PathBuf>, to_staged: bool) {
         let Some(GitOverlay::Changes(view)) = self.git_overlay.as_mut() else {
@@ -368,14 +428,17 @@ impl App {
         self.request_git_diff(false);
     }
 
-    /// Up/Down walk both lists; Ctrl+T stages or unstages the selected row.
+    /// Up/Down walk both lists until the commit message has a second line,
+    /// then they move through the message; Ctrl+T stages or unstages the
+    /// selected row.
     pub(super) fn handle_git_changes_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let message_has_lines = self.git_input_value(cx).contains('\n');
         let Some(GitOverlay::Changes(view)) = self.git_overlay.as_ref() else {
             return;
         };
         let modifiers = &ev.keystroke.modifiers;
         match ev.keystroke.key.as_str() {
-            key @ ("up" | "down") => {
+            key @ ("up" | "down") if !message_has_lines => {
                 let ordered = view.ordered();
                 if ordered.is_empty() {
                     return;
@@ -422,6 +485,7 @@ impl App {
         let rescan_view = app.clone();
         let fetch_view = app.clone();
         let pull_view = app.clone();
+        let push_view = app.clone();
         let close_view = app.clone();
         let header = h_flex()
             .w_full()
@@ -505,6 +569,20 @@ impl App {
                 }),
             )
             .child(
+                header_button(
+                    "git-window-push",
+                    Some(AtlasIcon::ArrowUp),
+                    rust_i18n::t!("git_push").to_string(),
+                    c,
+                )
+                .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                    push_view.update(cx, |this, cx| {
+                        this.process_actions(vec![Action::GitPush]);
+                        cx.notify();
+                    });
+                }),
+            )
+            .child(
                 div()
                     .id("git-window-close")
                     .p_1()
@@ -552,11 +630,15 @@ impl App {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let folder = row
-                        .path
-                        .parent()
-                        .map(|p| repo_relative(&view.repo_root, p))
-                        .unwrap_or_default();
+                    // A rename or copy shows where it came from instead.
+                    let folder = match &row.orig_path {
+                        Some(orig) => format!("← {}", repo_relative(&view.repo_root, orig)),
+                        None => row
+                            .path
+                            .parent()
+                            .map(|p| repo_relative(&view.repo_root, p))
+                            .unwrap_or_default(),
+                    };
                     let row_view = app.clone();
                     let move_view = app.clone();
                     let row_path = row.path.clone();
@@ -818,11 +900,9 @@ impl App {
                     }),
             )
             .child(rust_i18n::t!("git_commit_amend").to_string())
-            .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+            .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
                 amend_view.update(cx, |this, cx| {
-                    if let Some(GitOverlay::Changes(view)) = this.git_overlay.as_mut() {
-                        view.amend = !view.amend;
-                    }
+                    this.git_toggle_amend(window, cx);
                     cx.notify();
                 });
             });

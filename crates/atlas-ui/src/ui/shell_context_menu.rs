@@ -8,13 +8,13 @@
 
 use atlas_model::clamp::ClampLenient;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use atlas_model::ext_model::CommandRef;
-use atlas_model::git::GitFileStatus;
+use atlas_model::git::{GitFileStatus, GitStatusMap};
 use atlas_model::settings::ViewMode;
 
 use crate::ui::dg::{motion::RetainedSpring, DgTextInputState};
@@ -948,25 +948,36 @@ impl App {
     }
 
     /// Git commands for the selection, or `None` outside a repository or with
-    /// the git tool off. Changed paths get stage/unstage/discard; anything not
-    /// already ignored can be ignored.
+    /// the git tool off. Stage and unstage show when there is something on
+    /// that side, discard when there is either; anything not already ignored
+    /// can be ignored.
     fn ctx_git_cmds(&self, paths: &[PathBuf]) -> Option<Vec<AtlasCmd>> {
         let head = self.focused_git_head()?;
         if paths.is_empty() || !paths.iter().all(|p| p.starts_with(&head.repo_root)) {
             return None;
         }
         let status = self.focused_git_status(&head.repo_root);
-        let statuses: Vec<_> = paths
-            .iter()
-            .map(|p| status.as_ref().and_then(|s| s.get(p)))
-            .collect();
-        let ignored = |s: &Option<GitFileStatus>| *s == Some(GitFileStatus::Ignored);
-        let changed = statuses.iter().any(|s| s.is_some() && !ignored(s));
+        let any = |side: fn(&GitStatusMap, &Path) -> bool| {
+            status
+                .as_ref()
+                .is_some_and(|map| paths.iter().any(|p| side(&**map, p.as_path())))
+        };
+        let can_stage = any(GitStatusMap::has_unstaged);
+        let can_unstage = any(GitStatusMap::has_staged);
+        let all_ignored = paths.iter().all(|p| {
+            status.as_ref().and_then(|map| map.get(p)) == Some(GitFileStatus::Ignored)
+        });
         let mut cmds = Vec::new();
-        if changed {
-            cmds.extend([AtlasCmd::GitStage, AtlasCmd::GitUnstage, AtlasCmd::GitDiscard]);
+        if can_stage {
+            cmds.push(AtlasCmd::GitStage);
         }
-        if !statuses.iter().all(ignored) {
+        if can_unstage {
+            cmds.push(AtlasCmd::GitUnstage);
+        }
+        if can_stage || can_unstage {
+            cmds.push(AtlasCmd::GitDiscard);
+        }
+        if !all_ignored {
             cmds.push(AtlasCmd::GitIgnore);
         }
         cmds.push(AtlasCmd::GitChanges);

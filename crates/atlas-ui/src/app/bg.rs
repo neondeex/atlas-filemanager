@@ -978,6 +978,7 @@ impl App {
                             matches!(&td.location, Location::Directory(p) if *p == path)
                         });
                     if still_here {
+                        let repo_root = status.as_ref().map(|s| s.repo_root.clone());
                         if let Some(state) = self.state.tab_states.get_mut(&tab) {
                             if state.git_status != status {
                                 state.git_status = status;
@@ -988,6 +989,10 @@ impl App {
                         if let Some(previewed) = self.state.preview.paths.get(&tab).cloned() {
                             self.spawn_git_path_probe(tab, previewed);
                         }
+                        // Saves show in an open Git window on that repository too.
+                        if let Some(repo_root) = repo_root {
+                            self.refresh_git_changes(&repo_root);
+                        }
                     }
                     if self.git_status_probes.remove(&tab) == Some(true) {
                         self.spawn_git_probes(tab);
@@ -997,9 +1002,10 @@ impl App {
                     repo_root,
                     branches,
                 } => self.git_branches_loaded(&repo_root, branches),
-                BgResult::GitChanges { repo_root, changes } => {
-                    self.git_changes_loaded(&repo_root, changes);
-                }
+                BgResult::GitChanges {
+                    repo_root,
+                    worktree,
+                } => self.git_changes_loaded(&repo_root, worktree),
                 BgResult::GitDiff {
                     repo_root,
                     path,
@@ -1009,9 +1015,10 @@ impl App {
                 BgResult::GitActionDone {
                     repo_root,
                     op,
+                    commit,
                     result,
                 } => {
-                    self.git_action_done(repo_root, op, result);
+                    self.git_action_done(repo_root, op, commit, result);
                     info.notify_all = true;
                 }
                 BgResult::GitPathInfo { tab, path, git } => {

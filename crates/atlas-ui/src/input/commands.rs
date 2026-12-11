@@ -162,6 +162,7 @@ pub(crate) const COMMANDS: &[CommandMeta] = &[
     CommandMeta::remappable("git.branch", None),
     CommandMeta::remappable("git.fetch", None),
     CommandMeta::remappable("git.pull", None),
+    CommandMeta::remappable("git.push", None),
     CommandMeta::remappable("git.clone", None),
     CommandMeta::remappable("git.open-root", None),
     CommandMeta::remappable("git.copy-remote", None),

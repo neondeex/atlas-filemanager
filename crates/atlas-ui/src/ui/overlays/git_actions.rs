@@ -4,8 +4,8 @@
 //! focus is granted by the overlay-focus arbiter's `Git` claim.
 //!
 //! Writes (stage, commit, switch, fetch, …) run git on the blocking pool and
-//! come back as `BgResult::GitActionDone`; fetch, pull and clone get a row in
-//! the transfers bar.
+//! come back as `BgResult::GitActionDone`; fetch, pull, push and clone get a
+//! row in the transfers bar.
 #![allow(clippy::too_many_lines)] // reason: cohesive overlay kept whole
 
 use crate::app::App;
@@ -39,8 +39,14 @@ pub(crate) enum GitOverlay {
         current: Option<String>,
         /// `None` while `git for-each-ref` runs.
         branches: Option<Vec<GitBranch>>,
-        /// Keyboard cursor into the filtered list.
+        /// Keyboard cursor into the filtered list, the new-branch row last.
         selected: usize,
+        /// The Git window the picker was opened from, with its commit message
+        /// field: closing the picker goes back to it.
+        parent: Option<(
+            Box<super::git_changes::GitChangesView>,
+            Option<Entity<InputState>>,
+        )>,
     },
     Clone,
 }
@@ -190,7 +196,7 @@ impl App {
             }
             Action::GitIgnore(paths) => {
                 if let Some(head) = self.focused_git_head() {
-                    self.spawn_git_write(head.repo_root, move |root| {
+                    self.spawn_git_write(head.repo_root, false, move |root| {
                         atlas_core::fs::git::ignore(root, &paths).map(GitWrite::Ignored)
                     });
                 }
@@ -212,7 +218,7 @@ impl App {
                 };
                 self.close_git_overlay();
                 if let Some(repo_root) = repo_root.filter(|_| self.state.settings.git_tools) {
-                    self.spawn_git_write(repo_root, move |root| {
+                    self.spawn_git_write(repo_root, false, move |root| {
                         atlas_core::fs::git::discard(root, &paths)
                             .map(|trash| GitWrite::Discarded { trash })
                     });
@@ -226,7 +232,7 @@ impl App {
                 };
                 view.committing = true;
                 let repo_root = view.repo_root.clone();
-                self.spawn_git_write(repo_root, move |root| {
+                self.spawn_git_write(repo_root, true, move |root| {
                     atlas_core::fs::git::commit(root, &message, amend)
                         .map(|hash| GitWrite::Committed { hash, amend })
                 });
@@ -237,12 +243,23 @@ impl App {
                         atlas_model::git::GitHeadKind::Branch(name) => Some(name.clone()),
                         atlas_model::git::GitHeadKind::Detached(_) => None,
                     };
+                    // From the Git window: closing the picker goes back to it.
+                    let parent = match self.git_overlay.take() {
+                        Some(GitOverlay::Changes(view)) => {
+                            Some((view, self.git_overlay_input.take()))
+                        }
+                        other => {
+                            self.git_overlay = other;
+                            None
+                        }
+                    };
                     let repo_root = head.repo_root.clone();
                     self.open_git_overlay(GitOverlay::Branches {
                         repo_root: head.repo_root,
                         current,
                         branches: None,
                         selected: 0,
+                        parent,
                     });
                     let tx = self.tx.clone();
                     self.rt.spawn_blocking(move || {
@@ -255,15 +272,21 @@ impl App {
                 }
             }
             Action::GitSwitchBranch(branch) => {
-                let repo_root = match &self.git_overlay {
-                    Some(GitOverlay::Branches { repo_root, .. }) => Some(repo_root.clone()),
-                    _ => self.focused_git_head().map(|head| head.repo_root),
-                };
-                self.close_git_overlay();
-                if let Some(repo_root) = repo_root.filter(|_| self.state.settings.git_tools) {
-                    self.spawn_git_write(repo_root, move |root| {
+                let repo_root = self.git_branches_repo();
+                self.close_git_overlay_to_parent();
+                if let Some(repo_root) = repo_root {
+                    self.spawn_git_write(repo_root, false, move |root| {
                         atlas_core::fs::git::switch_branch(root, &branch.name, branch.remote)
                             .map(GitWrite::SwitchedBranch)
+                    });
+                }
+            }
+            Action::GitCreateBranch(name) => {
+                let repo_root = self.git_branches_repo();
+                self.close_git_overlay_to_parent();
+                if let Some(repo_root) = repo_root {
+                    self.spawn_git_write(repo_root, false, move |root| {
+                        atlas_core::fs::git::create_branch(root, &name).map(GitWrite::CreatedBranch)
                     });
                 }
             }
@@ -280,8 +303,15 @@ impl App {
                 if let Some(head) = self.focused_git_head() {
                     let label = rust_i18n::t!("git_pull").to_string();
                     self.spawn_git_transfer(head.repo_root, label, |root, cancel, progress| {
-                        atlas_core::fs::git::pull(root, cancel, progress)
-                            .map(|()| GitWrite::Pulled)
+                        atlas_core::fs::git::pull(root, cancel, progress).map(|()| GitWrite::Pulled)
+                    });
+                }
+            }
+            Action::GitPush => {
+                if let Some(head) = self.focused_git_head() {
+                    let label = rust_i18n::t!("git_push").to_string();
+                    self.spawn_git_transfer(head.repo_root, label, |root, cancel, progress| {
+                        atlas_core::fs::git::push(root, cancel, progress).map(|()| GitWrite::Pushed)
                     });
                 }
             }
@@ -324,14 +354,24 @@ impl App {
             }
             Action::GitCopyRemoteUrl => {
                 if let Some(head) = self.focused_git_head() {
-                    self.spawn_git_write(head.repo_root, |root| {
+                    self.spawn_git_write(head.repo_root, false, |root| {
                         atlas_core::fs::git::remote_url(root).map(GitWrite::RemoteUrl)
                     });
                 }
             }
-            Action::CloseGitOverlay => self.close_git_overlay(),
+            Action::CloseGitOverlay => self.close_git_overlay_to_parent(),
             _ => {}
         }
+    }
+
+    /// Repository of the open branch picker, else of the focused pane; `None`
+    /// once the git tool is off.
+    fn git_branches_repo(&self) -> Option<PathBuf> {
+        let repo_root = match &self.git_overlay {
+            Some(GitOverlay::Branches { repo_root, .. }) => Some(repo_root.clone()),
+            _ => self.focused_git_head().map(|head| head.repo_root),
+        };
+        repo_root.filter(|_| self.state.settings.git_tools)
     }
 
     /// `git add` or `git restore --staged` for `paths`.
@@ -339,18 +379,18 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let count = paths.len();
-        self.spawn_git_write(repo_root, move |root| {
+        self.spawn_git_write(repo_root, false, move |root| {
             if stage {
-                atlas_core::fs::git::stage(root, &paths).map(|()| GitWrite::Staged(count))
+                atlas_core::fs::git::stage(root, &paths).map(GitWrite::Staged)
             } else {
-                atlas_core::fs::git::unstage(root, &paths).map(|()| GitWrite::Unstaged(count))
+                atlas_core::fs::git::unstage(root, &paths).map(GitWrite::Unstaged)
             }
         });
     }
 
-    /// Run a quick git write on the blocking pool.
-    fn spawn_git_write<F>(&mut self, repo_root: PathBuf, run: F)
+    /// Run a quick git write on the blocking pool. `commit` marks `git commit`
+    /// itself, whose result ends the Commit button's wait.
+    fn spawn_git_write<F>(&mut self, repo_root: PathBuf, commit: bool, run: F)
     where
         F: FnOnce(&Path) -> Result<GitWrite, String> + Send + 'static,
     {
@@ -360,6 +400,7 @@ impl App {
             let _ = tx.send(BgResult::GitActionDone {
                 repo_root,
                 op: None,
+                commit,
                 result,
             });
         });
@@ -399,6 +440,7 @@ impl App {
             let _ = tx.send(BgResult::GitActionDone {
                 repo_root,
                 op: Some(op),
+                commit: false,
                 result,
             });
         });
@@ -411,15 +453,16 @@ impl App {
         &mut self,
         repo_root: PathBuf,
         op: Option<u64>,
+        commit: bool,
         result: Result<GitWrite, String>,
     ) {
         if let Some(op) = op {
             self.state.ops.active_ops.remove(&op);
         }
-        // Only the commit's own result (or an error, which may be it) ends the
-        // wait: a stage finishing meanwhile must not re-enable the button.
-        if matches!(result, Ok(GitWrite::Committed { .. }) | Err(_)) {
-            if let Some(GitOverlay::Changes(view)) = self.git_overlay.as_mut() {
+        // Only the commit's own result ends the wait: a stage finishing
+        // meanwhile must not re-enable the button.
+        if commit {
+            if let Some(view) = self.git_changes_view_mut() {
                 if view.repo_root == repo_root {
                     view.committing = false;
                 }
@@ -440,18 +483,25 @@ impl App {
                 }
             }
             // The Git window shows staging itself.
+            Ok(GitWrite::Staged(_) | GitWrite::Unstaged(_)) if window_open => {}
+            Ok(GitWrite::Staged(0)) => {
+                self.toast_info(rust_i18n::t!("git_stage_none").into_owned());
+                return;
+            }
             Ok(GitWrite::Staged(count)) => {
-                if !window_open {
-                    self.toast_info(rust_i18n::t!("git_staged_done", count = count).into_owned());
-                }
+                self.toast_info(rust_i18n::t!("git_staged_done", count = count).into_owned());
+            }
+            Ok(GitWrite::Unstaged(0)) => {
+                self.toast_info(rust_i18n::t!("git_unstage_none").into_owned());
+                return;
             }
             Ok(GitWrite::Unstaged(count)) => {
-                if !window_open {
-                    self.toast_info(rust_i18n::t!("git_unstaged_done", count = count).into_owned());
-                }
+                self.toast_info(rust_i18n::t!("git_unstaged_done", count = count).into_owned());
             }
+            // Nothing changed: nothing to read again.
             Ok(GitWrite::Ignored(0)) => {
                 self.toast_info(rust_i18n::t!("git_ignored_none").into_owned());
+                return;
             }
             Ok(GitWrite::Ignored(count)) => {
                 self.toast_info(rust_i18n::t!("git_ignored_done", count = count).into_owned());
@@ -475,11 +525,17 @@ impl App {
             Ok(GitWrite::SwitchedBranch(branch)) => {
                 self.toast_info(rust_i18n::t!("git_switch_done", branch = branch).into_owned());
             }
+            Ok(GitWrite::CreatedBranch(branch)) => {
+                self.toast_info(rust_i18n::t!("git_branch_created", branch = branch).into_owned());
+            }
             Ok(GitWrite::Fetched) => self.toast_info(rust_i18n::t!("git_fetch_done").into_owned()),
             Ok(GitWrite::Pulled) => self.toast_info(rust_i18n::t!("git_pull_done").into_owned()),
+            Ok(GitWrite::Pushed) => self.toast_info(rust_i18n::t!("git_push_done").into_owned()),
+            // Only read the remote: nothing to read again.
             Ok(GitWrite::RemoteUrl(url)) => {
                 self.copy_text(url.clone());
                 self.toast_info(rust_i18n::t!("git_remote_copied", url = url).into_owned());
+                return;
             }
             Ok(GitWrite::Cloned) => {
                 self.toast_info(
@@ -518,10 +574,41 @@ impl App {
         self.git_overlay = Some(overlay);
     }
 
-    pub(super) fn close_git_overlay(&mut self) {
+    /// Close every git overlay, a Git window waiting under the branch picker
+    /// included.
+    pub(crate) fn close_git_overlay(&mut self) {
         self.git_overlay = None;
         self.git_overlay_input = None;
         self.git_clone_dest_input = None;
+    }
+
+    /// Close the open overlay; a branch picker opened from the Git window goes
+    /// back to it, commit message and all.
+    fn close_git_overlay_to_parent(&mut self) {
+        let parent = match self.git_overlay.as_mut() {
+            Some(GitOverlay::Branches { parent, .. }) => parent.take(),
+            _ => None,
+        };
+        self.close_git_overlay();
+        if let Some((view, input)) = parent {
+            self.git_overlay = Some(GitOverlay::Changes(view));
+            self.git_overlay_input = input;
+            self.refresh_open_git_changes();
+        }
+    }
+
+    /// The Git window, also while it waits under the branch picker.
+    pub(super) fn git_changes_view_mut(
+        &mut self,
+    ) -> Option<&mut super::git_changes::GitChangesView> {
+        match self.git_overlay.as_mut()? {
+            GitOverlay::Changes(view) => Some(&mut **view),
+            GitOverlay::Branches {
+                parent: Some((view, _)),
+                ..
+            } => Some(&mut **view),
+            _ => None,
+        }
     }
 
     /// Branch list arrived; dropped when the picker closed or moved on.
@@ -547,6 +634,8 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
+        // The commit message takes a body below its summary line.
+        let multi_line = matches!(self.git_overlay, Some(GitOverlay::Changes(_)));
         let placeholder = match &self.git_overlay {
             Some(GitOverlay::Changes(_)) => rust_i18n::t!("git_commit_placeholder").to_string(),
             Some(GitOverlay::Branches { .. }) => {
@@ -555,7 +644,13 @@ impl App {
             _ => "https://github.com/owner/repo.git".to_string(),
         };
         self.git_overlay_input
-            .get_or_insert_with(|| crate::ui::text_input::single_line(window, cx, placeholder, ""))
+            .get_or_insert_with(|| {
+                if multi_line {
+                    crate::ui::text_input::multi_line(window, cx, placeholder, 3, 8)
+                } else {
+                    crate::ui::text_input::single_line(window, cx, placeholder, "")
+                }
+            })
             .clone()
     }
 
@@ -621,6 +716,20 @@ impl App {
             .filter(|b| filter.is_empty() || b.name.to_lowercase().contains(&filter))
             .cloned()
             .collect()
+    }
+
+    /// The filter text as a new branch, when no local branch has that name
+    /// yet: offered after the matches.
+    fn git_new_branch_name(&self, cx: &Context<Self>) -> Option<String> {
+        let Some(GitOverlay::Branches {
+            branches: Some(branches),
+            ..
+        }) = &self.git_overlay
+        else {
+            return None;
+        };
+        let name = self.git_input_value(cx).trim().to_string();
+        (!name.is_empty() && !branches.iter().any(|b| !b.remote && b.name == name)).then_some(name)
     }
 
     pub(crate) fn render_git_overlay(
@@ -706,10 +815,7 @@ impl App {
             .into_any_element()
     }
 
-    pub(super) fn git_footer(
-        left: Option<AnyElement>,
-        buttons: Vec<AnyElement>,
-    ) -> AnyElement {
+    pub(super) fn git_footer(left: Option<AnyElement>, buttons: Vec<AnyElement>) -> AnyElement {
         h_flex()
             .w_full()
             .justify_between()
@@ -723,7 +829,7 @@ impl App {
         let view = cx.entity();
         button(
             "git-cancel",
-            rust_i18n::t!("tag_cancel").to_string(),
+            rust_i18n::t!("overlay_cancel").to_string(),
             ButtonKind::Plain,
             c,
         )
@@ -789,6 +895,7 @@ impl App {
     ) -> Vec<AnyElement> {
         let input = self.git_overlay_input(window, cx);
         let filtered = self.git_filtered_branches(cx);
+        let new_branch = self.git_new_branch_name(cx);
         let Some(GitOverlay::Branches {
             current,
             branches,
@@ -799,7 +906,8 @@ impl App {
             return Vec::new();
         };
         let loading = branches.is_none();
-        let selected = (*selected).min(filtered.len().saturating_sub(1));
+        let count = filtered.len() + usize::from(new_branch.is_some());
+        let selected = (*selected).min(count.saturating_sub(1));
         let view = cx.entity();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_remote = None;
@@ -866,7 +974,48 @@ impl App {
                     .into_any_element(),
             );
         }
-        let list = if loading || filtered.is_empty() {
+        if let Some(name) = new_branch {
+            let idx = filtered.len();
+            let label = rust_i18n::t!("git_branch_create", name = name.as_str()).to_string();
+            let row_view = view.clone();
+            rows.push(
+                h_flex()
+                    .id("git-branch-create")
+                    .mt_1()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(idx == selected, |row| row.bg(c.border.opacity(0.6)))
+                    .hover(move |h| h.bg(c.border.opacity(0.4)))
+                    .child(div().w(px(12.)).flex_none().child(icon(
+                        AtlasIcon::Plus,
+                        12.0,
+                        c.accent,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(label),
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                        let name = name.clone();
+                        row_view.update(cx, |this, cx| {
+                            this.process_actions(vec![Action::GitCreateBranch(name)]);
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element(),
+            );
+        }
+        let list = if loading || count == 0 {
             div()
                 .text_sm()
                 .text_color(c.muted)
@@ -947,21 +1096,31 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let in_changes = matches!(self.git_overlay, Some(GitOverlay::Changes(_)));
+        let modifiers = &ev.keystroke.modifiers;
         match ev.keystroke.key.as_str() {
             "escape" => {
                 self.process_actions(vec![Action::CloseGitOverlay]);
                 cx.stop_propagation();
+            }
+            // The commit message has lines: Enter starts one, Ctrl+Enter commits.
+            "enter" if in_changes => {
+                if modifiers.control || modifiers.platform {
+                    self.submit_git_overlay(cx);
+                    cx.stop_propagation();
+                }
             }
             // Discard has no Enter: losing work takes a click.
             "enter" if !matches!(self.git_overlay, Some(GitOverlay::Discard { .. })) => {
                 self.submit_git_overlay(cx);
                 cx.stop_propagation();
             }
-            _ if matches!(self.git_overlay, Some(GitOverlay::Changes(_))) => {
+            _ if in_changes => {
                 self.handle_git_changes_key(ev, cx);
             }
             "up" | "down" => {
-                let count = self.git_filtered_branches(cx).len();
+                let count = self.git_filtered_branches(cx).len()
+                    + usize::from(self.git_new_branch_name(cx).is_some());
                 if let Some(GitOverlay::Branches { selected, .. }) = self.git_overlay.as_mut() {
                     *selected = if ev.keystroke.key == "up" {
                         selected.saturating_sub(1)
@@ -996,9 +1155,15 @@ impl App {
             Some(GitOverlay::Changes(view)) => view.commit_action(value),
             Some(GitOverlay::Branches { selected, .. }) => {
                 let selected = *selected;
-                self.git_filtered_branches(cx)
-                    .get(selected)
-                    .map(|branch| Action::GitSwitchBranch(branch.clone()))
+                let filtered = self.git_filtered_branches(cx);
+                let new_branch = self.git_new_branch_name(cx);
+                // As drawn: the cursor stays on the last row when the list shrinks.
+                let count = filtered.len() + usize::from(new_branch.is_some());
+                let selected = selected.min(count.saturating_sub(1));
+                match filtered.get(selected) {
+                    Some(branch) => Some(Action::GitSwitchBranch(branch.clone())),
+                    None => new_branch.map(Action::GitCreateBranch),
+                }
             }
             Some(GitOverlay::Clone) => {
                 let dest = self

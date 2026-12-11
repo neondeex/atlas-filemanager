@@ -217,8 +217,10 @@ impl App {
                 | Action::GitCommit { .. }
                 | Action::OpenGitBranches
                 | Action::GitSwitchBranch(_)
+                | Action::GitCreateBranch(_)
                 | Action::GitFetch
                 | Action::GitPull
+                | Action::GitPush
                 | Action::OpenGitClone
                 | Action::GitClone { .. }
                 | Action::GitOpenRepoRoot

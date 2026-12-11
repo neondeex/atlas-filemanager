@@ -167,7 +167,9 @@ pub struct Settings {
     /// when Atlas Search Service is active, with non-blocking fallback otherwise).
     #[serde(default = "default_true")]
     pub show_folder_sizes: bool,
-    /// Git workspace tool: branch chip in the footer and status-colored names.
+    /// Git workspace tool: branch chip in the footer, status-colored names,
+    /// git rows in the inspector, the Git window and the git commands in the
+    /// context menu, palette and shortcuts. Off, none of them show.
     pub git_tools: bool,
     /// Convert / Actions radial menu preferences.
     pub ring: RingPrefs,

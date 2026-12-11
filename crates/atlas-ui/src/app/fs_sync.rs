@@ -89,17 +89,20 @@ impl App {
         });
     }
 
-    /// Re-probes every pane after the git tool is switched on or off, or the
-    /// window comes back to the front.
+    /// Re-probes every pane and an open Git window after the git tool is
+    /// switched on or off, or the window comes back to the front.
     pub(crate) fn refresh_all_git(&mut self) {
         if !self.state.settings.git_tools {
             self.state.preview.git.clear();
+            // Its overlays go with it.
+            self.close_git_overlay();
         }
         let tabs: Vec<TileId> = self.state.tab_states.keys().copied().collect();
         for tab in tabs {
             self.spawn_git_probes(tab);
             self.dirty_panes.insert(tab);
         }
+        self.refresh_open_git_changes();
     }
 
     /// Non-directory locations (or the git tool being off) clear the branch chip

@@ -2871,8 +2871,8 @@
   },
   {
     "key": "getting_started_git_tools",
-    "en": "Git",
-    "es": "Git"
+    "en": "Git integration",
+    "es": "Integración con Git"
   },
   {
     "key": "cloud_add_title",
@@ -5001,8 +5001,8 @@
   },
   {
     "key": "git_commit_placeholder",
-    "en": "Describe your changes",
-    "es": "Describe tus cambios"
+    "en": "Commit message (Ctrl+Enter to commit)",
+    "es": "Mensaje del commit (Ctrl+Enter para confirmar)"
   },
   {
     "key": "git_commit_amend",
@@ -5278,6 +5278,96 @@
     "key": "cmd_git_copy_remote_desc",
     "en": "Copies the URL of the origin remote.",
     "es": "Copia la URL del remoto origin."
+  },
+  {
+    "key": "git_detached",
+    "en": "%{sha} (detached)",
+    "es": "%{sha} (desacoplado)"
+  },
+  {
+    "key": "palette_cat_git",
+    "en": "Git",
+    "es": "Git"
+  },
+  {
+    "key": "git_push",
+    "en": "Push",
+    "es": "Push"
+  },
+  {
+    "key": "git_push_done",
+    "en": "Pushed to the remote",
+    "es": "Push al remoto completado"
+  },
+  {
+    "key": "git_branch_create",
+    "en": "Create branch “%{name}”",
+    "es": "Crear rama «%{name}»"
+  },
+  {
+    "key": "git_branch_created",
+    "en": "Created and switched to %{branch}",
+    "es": "Rama %{branch} creada y activada"
+  },
+  {
+    "key": "git_stage_none",
+    "en": "Nothing to stage",
+    "es": "Nada que preparar"
+  },
+  {
+    "key": "git_unstage_none",
+    "en": "Nothing staged",
+    "es": "No hay nada preparado"
+  },
+  {
+    "key": "cmd_git_push_title",
+    "en": "Git: Push",
+    "es": "Git: Push"
+  },
+  {
+    "key": "cmd_git_push_desc",
+    "en": "Uploads the current branch's commits to its remote.",
+    "es": "Sube los commits de la rama actual a su remoto."
+  },
+  {
+    "key": "cmd_git_stage_title",
+    "en": "Git: Stage",
+    "es": "Git: Preparar"
+  },
+  {
+    "key": "cmd_git_stage_desc",
+    "en": "Adds the changes of the selected items to the next commit.",
+    "es": "Añade los cambios de los elementos seleccionados al próximo commit."
+  },
+  {
+    "key": "cmd_git_unstage_title",
+    "en": "Git: Unstage",
+    "es": "Git: Quitar de preparados"
+  },
+  {
+    "key": "cmd_git_unstage_desc",
+    "en": "Takes the changes of the selected items out of the next commit.",
+    "es": "Saca los cambios de los elementos seleccionados del próximo commit."
+  },
+  {
+    "key": "cmd_git_discard_title",
+    "en": "Git: Discard changes…",
+    "es": "Git: Descartar cambios…"
+  },
+  {
+    "key": "cmd_git_discard_desc",
+    "en": "Throws away uncommitted changes to the selected items.",
+    "es": "Elimina los cambios sin confirmar de los elementos seleccionados."
+  },
+  {
+    "key": "cmd_git_ignore_title",
+    "en": "Git: Add to .gitignore",
+    "es": "Git: Añadir a .gitignore"
+  },
+  {
+    "key": "cmd_git_ignore_desc",
+    "en": "Adds the selected items to the repository's .gitignore.",
+    "es": "Añade los elementos seleccionados al .gitignore del repositorio."
   },
   {
     "key": "cmd_paste_shortcut_title",

@@ -1,25 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitHeadKind {
     Branch(String),
+    /// Short hash of the checked-out commit.
     Detached(String),
 }
 
+/// The UI labels it, so a detached HEAD reads in the user's language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitHead {
     pub repo_root: PathBuf,
     pub head: GitHeadKind,
-}
-
-impl GitHead {
-    pub fn label(&self) -> String {
-        match &self.head {
-            GitHeadKind::Branch(name) => name.clone(),
-            GitHeadKind::Detached(sha) => format!("{sha} (detached)"),
-        }
-    }
 }
 
 /// Declaration order is the folder roll-up priority: the last one wins.
@@ -59,11 +52,24 @@ pub struct GitChange {
     pub orig_path: Option<PathBuf>,
 }
 
+/// What the Git window reads of a worktree in one go.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitWorktree {
+    /// `None` when HEAD can't be read.
+    pub head: Option<GitHead>,
+    /// `None` when the branch has no upstream (or HEAD is detached).
+    pub upstream: Option<GitUpstream>,
+    pub changes: Vec<GitChange>,
+    /// Full message of the last commit, for amending; `None` before the first.
+    pub last_message: Option<String>,
+}
+
 /// A git command that changed the repo (or read its remote), as it finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitWrite {
-    /// How many paths were asked for.
+    /// How many files moved into the index; `0` when nothing was left to stage.
     Staged(usize),
+    /// How many files moved out of it.
     Unstaged(usize),
     /// Lines added to `.gitignore`.
     Ignored(usize),
@@ -77,8 +83,11 @@ pub enum GitWrite {
         amend: bool,
     },
     SwitchedBranch(String),
+    /// A new branch, already checked out.
+    CreatedBranch(String),
     Fetched,
     Pulled,
+    Pushed,
     RemoteUrl(String),
     /// The new working tree is the result's `repo_root`.
     Cloned,
@@ -155,6 +164,11 @@ pub struct GitStatusMap {
     pub upstream: Option<GitUpstream>,
     files: HashMap<PathBuf, GitFileStatus>,
     folders: HashMap<PathBuf, GitFileStatus>,
+    /// Paths with changes in the index, and the folders holding them.
+    staged: HashSet<PathBuf>,
+    /// Paths with changes in the worktree, untracked ones included, and the
+    /// folders holding them.
+    unstaged: HashSet<PathBuf>,
 }
 
 impl GitStatusMap {
@@ -195,6 +209,35 @@ impl GitStatusMap {
             })
             .copied()
     }
+
+    /// Records which side of the index each change is on, for `has_staged`
+    /// and `has_unstaged`. `changes` are `(absolute path, staged)`.
+    pub fn set_sides(&mut self, changes: impl IntoIterator<Item = (PathBuf, bool)>) {
+        for (path, staged) in changes {
+            let side = if staged {
+                &mut self.staged
+            } else {
+                &mut self.unstaged
+            };
+            for ancestor in path.ancestors() {
+                // Once a path is in, so are all the folders above it.
+                if !ancestor.starts_with(&self.repo_root) || !side.insert(ancestor.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Whether `path`, or anything inside it, has staged changes.
+    pub fn has_staged(&self, path: &Path) -> bool {
+        self.staged.contains(path)
+    }
+
+    /// Whether `path`, or anything inside it, has changes left to stage.
+    /// Contents of an untracked folder count too.
+    pub fn has_unstaged(&self, path: &Path) -> bool {
+        self.unstaged.contains(path) || self.get(path) == Some(GitFileStatus::Untracked)
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +277,26 @@ mod tests {
             map.get(&root.join("crates/x/target/debug/a.exe")),
             Some(GitFileStatus::Ignored)
         );
+    }
+
+    #[test]
+    fn sides_roll_up_to_folders() {
+        let root = PathBuf::from("/repo");
+        let mut map = GitStatusMap::from_entries(
+            root.clone(),
+            [
+                (root.join("src/a.rs"), GitFileStatus::Modified),
+                (root.join("new"), GitFileStatus::Untracked),
+            ],
+        );
+        map.set_sides([(root.join("src/a.rs"), true), (root.join("new"), false)]);
+        assert!(map.has_staged(&root.join("src/a.rs")));
+        assert!(map.has_staged(&root.join("src")));
+        assert!(!map.has_unstaged(&root.join("src")));
+        assert!(map.has_unstaged(&root.join("new")));
+        assert!(map.has_unstaged(&root.join("new/inner.txt")));
+        assert!(!map.has_staged(&root.join("new")));
+        assert!(!map.has_staged(&root.join("clean.rs")));
     }
 
     #[test]

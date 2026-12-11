@@ -51,6 +51,23 @@ pub fn single_line_selected(
     })
 }
 
+/// Create a fresh plain-text input that wraps onto new lines with Enter, growing from
+/// `min_rows` up to `max_rows` before it scrolls (commit messages).
+pub fn multi_line(
+    window: &mut Window,
+    cx: &mut Context<App>,
+    placeholder: impl Into<String>,
+    min_rows: usize,
+    max_rows: usize,
+) -> Entity<InputState> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .auto_grow(min_rows, max_rows)
+            .placeholder(placeholder)
+    })
+}
+
 /// Render a borderless input that blends into a surrounding row (the fuzzy search row
 /// already draws its own border/background).
 pub fn flat(state: &Entity<InputState>) -> Input {

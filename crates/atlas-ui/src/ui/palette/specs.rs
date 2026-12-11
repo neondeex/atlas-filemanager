@@ -730,6 +730,19 @@ impl App {
                 });
             }
         }
+        // Git commands keep their titles while the palette hides them (git
+        // tool off, no repository, nothing selected).
+        let git_group: gpui::SharedString = rust_i18n::t!("palette_cat_git").into();
+        for command in self.git_commands(true) {
+            titled.entry(command.id.clone()).or_insert_with(|| {
+                (
+                    command.title.clone().into(),
+                    git_group.clone(),
+                    command.icon,
+                    command.aliases.join(" "),
+                )
+            });
+        }
         crate::input::commands::COMMANDS
             .iter()
             .filter(|meta| meta.remappable)
@@ -769,6 +782,8 @@ impl App {
             .command_groups(cx)
             .into_iter()
             .flat_map(|(_, _, _, commands)| commands)
+            // Git commands are titled while the palette hides them too.
+            .chain(self.git_commands(true))
             .find(|command| command.id == *id)
             .map_or_else(|| id.clone(), |command| command.title);
         Some(rust_i18n::t!("shortcut_conflict", command = title).to_string())
@@ -1827,6 +1842,108 @@ impl App {
             })
             .collect();
         Some((best, items))
+    }
+
+    /// Git commands. Repository ones need the focused pane in a repository,
+    /// selection ones a selection too; `all` lists every one regardless, for
+    /// the shortcut editor.
+    fn git_commands(&self, all: bool) -> Vec<CommandDef> {
+        let in_repo = all || self.focused_git_head().is_some();
+        let selected_paths = self.selected_paths();
+        let mut git = Vec::new();
+        if in_repo && (all || !selected_paths.is_empty()) {
+            git.extend([
+                CommandDef::new(
+                    "git.stage",
+                    rust_i18n::t!("cmd_git_stage_title"),
+                    rust_i18n::t!("cmd_git_stage_desc"),
+                    AtlasIcon::Plus,
+                    Action::GitStage(selected_paths.clone()),
+                ),
+                CommandDef::new(
+                    "git.unstage",
+                    rust_i18n::t!("cmd_git_unstage_title"),
+                    rust_i18n::t!("cmd_git_unstage_desc"),
+                    AtlasIcon::Minus,
+                    Action::GitUnstage(selected_paths.clone()),
+                ),
+                CommandDef::new(
+                    "git.discard",
+                    rust_i18n::t!("cmd_git_discard_title"),
+                    rust_i18n::t!("cmd_git_discard_desc"),
+                    AtlasIcon::ArrowCounterClockwise,
+                    Action::OpenGitDiscard(selected_paths.clone()),
+                ),
+                CommandDef::new(
+                    "git.ignore",
+                    rust_i18n::t!("cmd_git_ignore_title"),
+                    rust_i18n::t!("cmd_git_ignore_desc"),
+                    AtlasIcon::Funnel,
+                    Action::GitIgnore(selected_paths),
+                ),
+            ]);
+        }
+        if in_repo {
+            git.extend([
+                CommandDef::new(
+                    "git.changes",
+                    rust_i18n::t!("cmd_git_changes_title"),
+                    rust_i18n::t!("cmd_git_changes_desc"),
+                    AtlasIcon::Check,
+                    Action::OpenGitChanges,
+                ),
+                CommandDef::new(
+                    "git.branch",
+                    rust_i18n::t!("cmd_git_branch_title"),
+                    rust_i18n::t!("cmd_git_branch_desc"),
+                    AtlasIcon::GitBranch,
+                    Action::OpenGitBranches,
+                ),
+                CommandDef::new(
+                    "git.fetch",
+                    rust_i18n::t!("cmd_git_fetch_title"),
+                    rust_i18n::t!("cmd_git_fetch_desc"),
+                    AtlasIcon::ArrowDown,
+                    Action::GitFetch,
+                ),
+                CommandDef::new(
+                    "git.pull",
+                    rust_i18n::t!("cmd_git_pull_title"),
+                    rust_i18n::t!("cmd_git_pull_desc"),
+                    AtlasIcon::TrayArrowDown,
+                    Action::GitPull,
+                ),
+                CommandDef::new(
+                    "git.push",
+                    rust_i18n::t!("cmd_git_push_title"),
+                    rust_i18n::t!("cmd_git_push_desc"),
+                    AtlasIcon::ArrowUp,
+                    Action::GitPush,
+                ),
+                CommandDef::new(
+                    "git.open-root",
+                    rust_i18n::t!("cmd_git_open_root_title"),
+                    rust_i18n::t!("cmd_git_open_root_desc"),
+                    AtlasIcon::FolderOpen,
+                    Action::GitOpenRepoRoot,
+                ),
+                CommandDef::new(
+                    "git.copy-remote",
+                    rust_i18n::t!("cmd_git_copy_remote_title"),
+                    rust_i18n::t!("cmd_git_copy_remote_desc"),
+                    AtlasIcon::Copy,
+                    Action::GitCopyRemoteUrl,
+                ),
+            ]);
+        }
+        git.push(CommandDef::new(
+            "git.clone",
+            rust_i18n::t!("cmd_git_clone_title"),
+            rust_i18n::t!("cmd_git_clone_desc"),
+            AtlasIcon::Download,
+            Action::OpenGitClone,
+        ));
+        git
     }
 
     /// The command table: `(section id, section title, section icon, commands)`.
@@ -3115,63 +3232,12 @@ impl App {
             ),
         ];
 
-        // Git: only while the git tool is on; repo commands need a repository.
-        let mut git = Vec::new();
-        if self.state.settings.git_tools {
-            if self.focused_git_head().is_some() {
-                git.extend([
-                    CommandDef::new(
-                        "git.changes",
-                        rust_i18n::t!("cmd_git_changes_title"),
-                        rust_i18n::t!("cmd_git_changes_desc"),
-                        AtlasIcon::Check,
-                        Action::OpenGitChanges,
-                    ),
-                    CommandDef::new(
-                        "git.branch",
-                        rust_i18n::t!("cmd_git_branch_title"),
-                        rust_i18n::t!("cmd_git_branch_desc"),
-                        AtlasIcon::GitBranch,
-                        Action::OpenGitBranches,
-                    ),
-                    CommandDef::new(
-                        "git.fetch",
-                        rust_i18n::t!("cmd_git_fetch_title"),
-                        rust_i18n::t!("cmd_git_fetch_desc"),
-                        AtlasIcon::ArrowDown,
-                        Action::GitFetch,
-                    ),
-                    CommandDef::new(
-                        "git.pull",
-                        rust_i18n::t!("cmd_git_pull_title"),
-                        rust_i18n::t!("cmd_git_pull_desc"),
-                        AtlasIcon::TrayArrowDown,
-                        Action::GitPull,
-                    ),
-                    CommandDef::new(
-                        "git.open-root",
-                        rust_i18n::t!("cmd_git_open_root_title"),
-                        rust_i18n::t!("cmd_git_open_root_desc"),
-                        AtlasIcon::FolderOpen,
-                        Action::GitOpenRepoRoot,
-                    ),
-                    CommandDef::new(
-                        "git.copy-remote",
-                        rust_i18n::t!("cmd_git_copy_remote_title"),
-                        rust_i18n::t!("cmd_git_copy_remote_desc"),
-                        AtlasIcon::Copy,
-                        Action::GitCopyRemoteUrl,
-                    ),
-                ]);
-            }
-            git.push(CommandDef::new(
-                "git.clone",
-                rust_i18n::t!("cmd_git_clone_title"),
-                rust_i18n::t!("cmd_git_clone_desc"),
-                AtlasIcon::Download,
-                Action::OpenGitClone,
-            ));
-        }
+        // Git: only while the git tool is on.
+        let git = if self.state.settings.git_tools {
+            self.git_commands(false)
+        } else {
+            Vec::new()
+        };
 
         vec![
             (
@@ -3230,7 +3296,7 @@ impl App {
             ),
             (
                 "git",
-                rust_i18n::t!("ctx_git").into(),
+                rust_i18n::t!("palette_cat_git").into(),
                 AtlasIcon::GitBranch,
                 git,
             ),

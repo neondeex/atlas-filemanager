@@ -2,9 +2,17 @@
 //! a darker set on light themes so they stay readable; unchanged files keep
 //! the theme's text color.
 
-use atlas_model::git::{GitChangeKind, GitFileStatus, GitStatusMap};
+use atlas_model::git::{GitChangeKind, GitFileStatus, GitHead, GitHeadKind, GitStatusMap};
 use gpui::{rgb, rgb_to_hsla, Hsla};
 use std::path::Path;
+
+/// Branch name, or the short hash marked as detached.
+pub(crate) fn head_label(head: &GitHead) -> String {
+    match &head.head {
+        GitHeadKind::Branch(name) => name.clone(),
+        GitHeadKind::Detached(sha) => rust_i18n::t!("git_detached", sha = sha).into_owned(),
+    }
+}
 
 pub(crate) fn status_color(status: GitFileStatus, dark: bool) -> Hsla {
     rgb_to_hsla(rgb(if dark {

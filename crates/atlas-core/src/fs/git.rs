@@ -5,7 +5,7 @@
 
 use atlas_model::git::{
     GitBranch, GitChange, GitChangeKind, GitCommit, GitFileStatus, GitHead, GitHeadKind,
-    GitLineChanges, GitPathInfo, GitStatusMap, GitUpstream,
+    GitLineChanges, GitPathInfo, GitStatusMap, GitUpstream, GitWorktree,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +81,11 @@ pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
     )?;
     let mut map =
         GitStatusMap::from_entries(repo_root.to_path_buf(), parse_status(repo_root, &out));
+    map.set_sides(
+        parse_changes(repo_root, &out)
+            .into_iter()
+            .map(|change| (change.path, change.staged)),
+    );
     map.upstream = parse_upstream(&out);
     Some(map)
 }
@@ -88,8 +93,9 @@ pub fn status(repo_root: &Path) -> Option<GitStatusMap> {
 /// Last commit and uncommitted line changes of a file or folder inside
 /// `repo_root`. `None` when git is missing or the path is outside the repo.
 pub fn path_info(repo_root: &Path, path: &Path) -> Option<GitPathInfo> {
-    let pathspec = pathspec(repo_root, path)?;
-    // `--literal-pathspecs`: names like `[1].txt` are not globs.
+    let spec = pathspec(repo_root, path)?;
+    // `--literal-pathspecs`: names like `[1].txt` are not globs. Fails before
+    // the first commit: there is no history yet.
     let log = run_git(
         repo_root,
         &[
@@ -98,48 +104,96 @@ pub fn path_info(repo_root: &Path, path: &Path) -> Option<GitPathInfo> {
             "-1",
             "--format=%h%x00%an%x00%ct%x00%s",
             "--",
-            &pathspec,
+            &spec,
         ],
-    )?;
+    );
+    let base = diff_base(repo_root)?;
     let numstat = run_git(
         repo_root,
         &[
             "--literal-pathspecs",
             "diff",
-            "HEAD",
+            &base,
             "--numstat",
             "-z",
             "--",
-            &pathspec,
+            &spec,
         ],
     )?;
     Some(GitPathInfo {
-        last_commit: parse_last_commit(&log),
+        last_commit: log.as_deref().and_then(parse_last_commit),
         changes: parse_numstat(&numstat),
     })
 }
 
-/// Staged and unstaged changes of the worktree at `repo_root`, deleted files
-/// included. `None` when git is missing or fails.
-pub fn changes(repo_root: &Path) -> Option<Vec<GitChange>> {
+/// What the Git window shows of the worktree at `repo_root`: HEAD, upstream,
+/// staged and unstaged changes (deleted files included) and the last commit's
+/// message. `None` when git is missing or fails.
+pub fn worktree(repo_root: &Path) -> Option<GitWorktree> {
     let out = run_git(
         repo_root,
-        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
     )?;
-    Some(parse_changes(repo_root, &out))
+    // Fails before the first commit: nothing to amend yet.
+    let last_message = run_git(repo_root, &["log", "-1", "--format=%B"])
+        .map(|out| String::from_utf8_lossy(&out).trim_end().to_string())
+        .filter(|message| !message.is_empty());
+    Some(GitWorktree {
+        head: current_head(repo_root),
+        upstream: parse_upstream(&out),
+        changes: parse_changes(repo_root, &out),
+        last_message,
+    })
 }
 
 /// Unified diff of one tracked file against the index (`staged = false`) or
-/// of the index against HEAD.
-pub fn diff(repo_root: &Path, path: &Path, staged: bool) -> Option<String> {
-    let pathspec = pathspec(repo_root, path)?;
-    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff"];
+/// of the index against HEAD. `renamed_from` is the original path of a staged
+/// rename, so git shows the rename instead of a whole new file.
+pub fn diff(
+    repo_root: &Path,
+    path: &Path,
+    renamed_from: Option<&Path>,
+    staged: bool,
+) -> Option<String> {
+    let spec = pathspec(repo_root, path)?;
+    let orig_spec = renamed_from.and_then(|orig| pathspec(repo_root, orig));
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "-M",
+    ];
     if staged {
         args.push("--cached");
     }
-    args.extend(["--", pathspec.as_str()]);
+    args.push("--");
+    args.extend(orig_spec.as_deref());
+    args.push(spec.as_str());
     let out = run_git(repo_root, &args)?;
     Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether the repository has a first commit yet.
+fn has_head(repo_root: &Path) -> bool {
+    run_git(repo_root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some()
+}
+
+/// What uncommitted changes count against: `HEAD`, or the empty tree before
+/// the first commit.
+fn diff_base(repo_root: &Path) -> Option<String> {
+    if has_head(repo_root) {
+        return Some("HEAD".to_string());
+    }
+    // Stdin is empty: this is the empty tree's id in the repo's hash format.
+    let out = run_git(repo_root, &["hash-object", "-t", "tree", "--stdin"])?;
+    Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// Bytes of an untracked file read for its diff; the Git window only shows
@@ -270,18 +324,71 @@ fn parse_branches(out: &[u8]) -> Vec<GitBranch> {
         .collect()
 }
 
-/// Adds `paths` to the index, deletions included.
-pub fn stage(repo_root: &Path, paths: &[PathBuf]) -> Result<(), String> {
-    run_git_paths(repo_root, &["add"], paths)
+/// Adds the unstaged changes under `paths` to the index, deletions and
+/// untracked files included. Paths with nothing to stage are left out, so an
+/// ignored or clean one is no error. Returns how many files moved.
+pub fn stage(repo_root: &Path, paths: &[PathBuf]) -> Result<usize, String> {
+    let changes = changes_for_write(repo_root)?;
+    let pending: Vec<&GitChange> = changes
+        .iter()
+        .filter(|change| !change.staged && paths.iter().any(|p| change.path.starts_with(p)))
+        .collect();
+    let targets: Vec<PathBuf> = paths
+        .iter()
+        .filter(|p| pending.iter().any(|change| change.path.starts_with(p)))
+        .cloned()
+        .collect();
+    run_git_paths(repo_root, &["add"], &targets)?;
+    Ok(pending.len())
 }
 
-/// Takes `paths` out of the index again, keeping the worktree as it is.
-pub fn unstage(repo_root: &Path, paths: &[PathBuf]) -> Result<(), String> {
-    if run_git(repo_root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
+/// Takes the staged changes under `paths` out of the index again, keeping the
+/// worktree as it is. A rename comes out whole, its original path included.
+/// Paths with nothing staged are left out. Returns how many files moved.
+pub fn unstage(repo_root: &Path, paths: &[PathBuf]) -> Result<usize, String> {
+    let changes = changes_for_write(repo_root)?;
+    let inside = |path: &Path| paths.iter().any(|p| path.starts_with(p));
+    let staged: Vec<&GitChange> = changes
+        .iter()
+        .filter(|change| {
+            change.staged
+                && (inside(change.path.as_path())
+                    || change.orig_path.as_deref().is_some_and(inside))
+        })
+        .collect();
+    let mut targets: Vec<PathBuf> = paths
+        .iter()
+        .filter(|p| staged.iter().any(|change| change.path.starts_with(p)))
+        .cloned()
+        .collect();
+    // Restoring only the new name would leave the old one staged as deleted.
+    for change in staged.iter().filter(|c| c.kind == GitChangeKind::Renamed) {
+        targets.push(change.path.clone());
+        targets.extend(change.orig_path.clone());
+    }
+    targets.sort();
+    targets.dedup();
+    unstage_paths(repo_root, &targets)?;
+    Ok(staged.len())
+}
+
+/// `git restore --staged` for exactly `paths`.
+fn unstage_paths(repo_root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+    if !has_head(repo_root) {
         // No commit yet: `restore --staged` has no HEAD to restore from.
         return run_git_paths(repo_root, &["rm", "--cached", "-r", "-q"], paths);
     }
     run_git_paths(repo_root, &["restore", "--staged"], paths)
+}
+
+/// Staged and unstaged changes, read right before a write. Unlike `worktree`
+/// it hands back git's message when it fails.
+fn changes_for_write(repo_root: &Path) -> Result<Vec<GitChange>, String> {
+    let out = run_git_action(
+        repo_root,
+        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+    )?;
+    Ok(parse_changes(repo_root, &out))
 }
 
 /// Throws away the uncommitted changes of tracked `paths`: the worktree only,
@@ -305,6 +412,13 @@ pub fn commit(repo_root: &Path, message: &str, amend: bool) -> Result<String, St
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// Creates branch `name` at HEAD and switches to it. Git refuses names it
+/// doesn't accept and ones that already exist.
+pub fn create_branch(repo_root: &Path, name: &str) -> Result<String, String> {
+    run_git_action(repo_root, &["switch", "-c", name])?;
+    Ok(name.to_string())
+}
+
 /// Switches to a local branch, or to the local branch tracking a remote one
 /// (`origin/x`), creating it when it doesn't exist yet. Returns the local
 /// branch's name.
@@ -326,27 +440,29 @@ pub fn switch_branch(repo_root: &Path, name: &str, remote: bool) -> Result<Strin
 /// Throws away the uncommitted changes under `paths` (files or folders).
 /// Tracked files go back to HEAD; files git doesn't track yet, staged
 /// additions included, are left on disk and returned for the caller to trash.
+/// Ignored files are never touched.
 #[allow(clippy::disallowed_methods)] // reason: callers run it on the blocking pool
 pub fn discard(repo_root: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let out = run_git_action(
-        repo_root,
-        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
-    )?;
-    let changes = parse_changes(repo_root, &out);
+    let changes = changes_for_write(repo_root)?;
     let under = |change: &&GitChange| paths.iter().any(|p| change.path.starts_with(p));
     let mut trash: Vec<PathBuf> = Vec::new();
-    // A folder with nothing tracked in it goes to the trash whole.
+    // A folder with nothing tracked or ignored in it goes to the trash whole;
+    // otherwise its untracked files go one by one and `node_modules` stays.
     for path in paths {
         let untracked_inside = changes
             .iter()
             .any(|c| c.kind == GitChangeKind::Untracked && c.path.starts_with(path));
-        let tracked = pathspec(repo_root, path).and_then(|spec| {
-            run_git(
-                repo_root,
-                &["--literal-pathspecs", "ls-files", "-z", "--", &spec],
-            )
+        let only_untracked = pathspec(repo_root, path).is_some_and(|spec| {
+            let ls_files = |extra: &[&'static str]| {
+                let mut args = vec!["--literal-pathspecs", "ls-files", "-z"];
+                args.extend_from_slice(extra);
+                args.extend(["--", spec.as_str()]);
+                run_git(repo_root, &args).is_some_and(|out| out.is_empty())
+            };
+            ls_files(&[])
+                && ls_files(&["--others", "--ignored", "--exclude-standard", "--directory"])
         });
-        if untracked_inside && path.is_dir() && tracked.is_some_and(|out| out.is_empty()) {
+        if untracked_inside && path.is_dir() && only_untracked {
             trash.push(path.clone());
         }
     }
@@ -377,7 +493,7 @@ pub fn discard(repo_root: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, Stri
     trash.sort();
     trash.dedup();
     if !additions.is_empty() {
-        unstage(repo_root, &additions)?;
+        unstage_paths(repo_root, &additions)?;
     }
     if !both.is_empty() {
         discard_tracked(repo_root, &both, true)?;
@@ -483,6 +599,36 @@ pub fn pull(
     }
     run_git_action(repo_root, &["merge", "--ff-only", "@{upstream}"])?;
     Ok(())
+}
+
+/// `git push` of the current branch. A branch without an upstream yet goes to
+/// `origin` under its own name and tracks it from then on. `progress` and
+/// `cancel` work as for `fetch`.
+pub fn push(
+    repo_root: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(&str, u64, u64),
+) -> Result<(), String> {
+    let has_upstream = run_git(
+        repo_root,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    )
+    .is_some();
+    if has_upstream {
+        run_git_progress(repo_root, &["push", "--progress"], cancel, progress)
+    } else {
+        run_git_progress(
+            repo_root,
+            &["push", "--progress", "--set-upstream", "origin", "HEAD"],
+            cancel,
+            progress,
+        )
+    }
 }
 
 /// `git clone <url> <dest>`. When it fails or is cancelled, a `dest` that
@@ -703,8 +849,9 @@ fn parse_progress(line: &str) -> Option<(&str, u64, u64)> {
     ))
 }
 
-/// The error lines of a failed network command: `fatal:`, `error:` and what
-/// the server said, without the counters and `From …` lines around them.
+/// The error lines of a failed network command: `fatal:`, `error:`, refs a
+/// push had rejected (` ! [rejected] …`) and what the server said, without
+/// the counters and `From …` lines around them.
 fn progress_error(lines: &[String]) -> String {
     let chatter = |line: &&str| line.ends_with(", done.") || line.starts_with("remote: Total");
     let lines: Vec<&str> = lines
@@ -716,7 +863,10 @@ fn progress_error(lines: &[String]) -> String {
         .iter()
         .copied()
         .filter(|line| {
-            line.starts_with("fatal:") || line.starts_with("error:") || line.starts_with("remote:")
+            line.starts_with("fatal:")
+                || line.starts_with("error:")
+                || line.starts_with("remote:")
+                || line.trim_start().starts_with("! [")
         })
         .collect();
     let shown = if important.is_empty() {
@@ -916,7 +1066,7 @@ mod tests {
         let sub = dir.path().join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
         let head = current_head(&sub).unwrap();
-        assert_eq!(head.label(), "feature/git-chip");
+        assert_eq!(head.head, GitHeadKind::Branch("feature/git-chip".into()));
         assert_eq!(head.repo_root, dir.path());
     }
 
@@ -991,7 +1141,8 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs\0\
     #[test]
     fn parse_changes_splits_index_and_worktree() {
         let root = PathBuf::from("/repo");
-        let out = b"1 MM N... 100644 100644 100644 a b src/both.rs\0\
+        let out = b"# branch.oid abc\0# branch.head main\0\
+1 MM N... 100644 100644 100644 a b src/both.rs\0\
 1 .D N... 100644 100644 000000 a b gone.txt\0\
 1 A. N... 000000 100644 100644 a b new.rs\0\
 2 R. N... 100644 100644 100644 a b R100 renamed.rs\0old.rs\0\
@@ -1157,6 +1308,19 @@ hint: Diverging branches can't be fast-forwarded.\n";
             progress_error(&lines),
             "remote: Repository not found.\n\
 fatal: repository 'https://github.com/owner/repo.git/' not found"
+        );
+        let lines: Vec<String> = [
+            "To github.com:owner/repo.git",
+            " ! [rejected]        main -> main (fetch first)",
+            "error: failed to push some refs to 'github.com:owner/repo.git'",
+            "hint: Updates were rejected because the remote contains work that you do not",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            progress_error(&lines),
+            " ! [rejected]        main -> main (fetch first)\n\
+error: failed to push some refs to 'github.com:owner/repo.git'"
         );
     }
 

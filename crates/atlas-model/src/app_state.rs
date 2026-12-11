@@ -63,10 +63,10 @@ pub enum BgResult {
         repo_root: PathBuf,
         branches: Option<Vec<crate::git::GitBranch>>,
     },
-    /// Staged and unstaged changes for the Git window.
+    /// Branch, upstream and staged and unstaged changes for the Git window.
     GitChanges {
         repo_root: PathBuf,
-        changes: Option<Vec<crate::git::GitChange>>,
+        worktree: Option<crate::git::GitWorktree>,
     },
     /// Diff of one file for the Git window.
     GitDiff {
@@ -76,10 +76,13 @@ pub enum BgResult {
         diff: Option<String>,
     },
     /// A git write finished. `op` is its row in the transfers bar, if it had
-    /// one. The error is git's own message, empty when cancelled.
+    /// one; `commit` is set for `git commit`, whose result alone ends the
+    /// Commit button's wait. The error is git's own message, empty when
+    /// cancelled.
     GitActionDone {
         repo_root: PathBuf,
         op: Option<u64>,
+        commit: bool,
         result: Result<crate::git::GitWrite, String>,
     },
     DirListTiming {

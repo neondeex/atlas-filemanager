@@ -754,6 +754,7 @@ impl App {
             "git.branch" => Some(Action::OpenGitBranches),
             "git.fetch" => Some(Action::GitFetch),
             "git.pull" => Some(Action::GitPull),
+            "git.push" => Some(Action::GitPush),
             "git.clone" => Some(Action::OpenGitClone),
             "git.open-root" => Some(Action::GitOpenRepoRoot),
             "git.copy-remote" => Some(Action::GitCopyRemoteUrl),
