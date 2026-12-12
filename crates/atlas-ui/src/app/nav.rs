@@ -118,10 +118,7 @@ impl App {
         tab_id: TileId,
     ) -> std::collections::HashMap<
         Location,
-        (
-            std::sync::Arc<[atlas_model::file_entry::FileEntry]>,
-            bool,
-        ),
+        (std::sync::Arc<[atlas_model::file_entry::FileEntry]>, bool),
     > {
         let mut loaded = std::collections::HashMap::new();
         if let Some(ts) = self.state.tab_states.get(&tab_id) {
@@ -195,10 +192,7 @@ impl App {
         snapshot: atlas_model::tab::MillerSnapshot,
         reusable: &std::collections::HashMap<
             Location,
-            (
-                std::sync::Arc<[atlas_model::file_entry::FileEntry]>,
-                bool,
-            ),
+            (std::sync::Arc<[atlas_model::file_entry::FileEntry]>, bool),
         >,
     ) {
         if snapshot.columns.is_empty() {
@@ -216,7 +210,13 @@ impl App {
             .state
             .tab_states
             .get(&tab_id)
-            .map(|ts| ts.miller.columns.iter().map(|c| c.location.clone()).collect())
+            .map(|ts| {
+                ts.miller
+                    .columns
+                    .iter()
+                    .map(|c| c.location.clone())
+                    .collect()
+            })
             .unwrap_or_default();
 
         let mut new_columns = Vec::with_capacity(snapshot.columns.len());
@@ -268,10 +268,7 @@ impl App {
             *ci < new_len && prev_locations.get(*ci) == new_locations.get(*ci)
         });
         for (ci, pos) in scroll_positions {
-            let scroll = self
-                .miller_scroll_handles
-                .entry((tab_id, ci))
-                .or_default();
+            let scroll = self.miller_scroll_handles.entry((tab_id, ci)).or_default();
             scroll.scroll_to_item(pos, gpui::ScrollStrategy::Nearest);
         }
         for loc in to_load {
@@ -457,6 +454,10 @@ impl App {
         } else {
             None
         };
+        // Folders with no remembered order take the default sort, if one is set (#88).
+        let default_sort = matches!(loc, Location::Directory(_))
+            .then(|| self.state.settings.default_sort.clone())
+            .flatten();
         let sticky_search = self.state.settings.filter_sticky
             && self
                 .tab_data_for(tab_id)
@@ -519,6 +520,9 @@ impl App {
                 }
                 pane.sort_col = pref.sort_col;
                 pane.sort_dir = pref.sort_dir;
+            } else if let Some((col, dir)) = default_sort {
+                pane.sort_col = col;
+                pane.sort_dir = dir;
             }
         }
         if let Some((to_back, len, clear_forward)) = history_sync {
@@ -699,6 +703,7 @@ impl App {
                 }
             }
         }
+        self.select_folder_left_behind(tab_id, &current_root, &loc);
         self.navigate_to_with_miller(tab_id, loc, NavKind::Back, None);
     }
 
@@ -751,11 +756,22 @@ impl App {
                 }
             }
         }
-        let parent = self
-            .effective_pane_location(tab_id)
-            .and_then(|loc| loc.ascend());
-        if let Some(loc) = parent {
+
+        let Some(current) = self.effective_pane_location(tab_id) else {
+            return;
+        };
+
+        if let Some(loc) = current.ascend() {
+            self.select_folder_left_behind(tab_id, &current, &loc);
             self.navigate_to(tab_id, loc, NavKind::Push);
+        }
+    }
+
+    /// Going up highlights the folder just left, so the
+    /// arrow keys continue from there instead of the top of the listing.
+    fn select_folder_left_behind(&mut self, tab_id: TileId, from: &Location, to: &Location) {
+        if let Some(child) = folder_left_behind(from, to) {
+            self.pending_select = Some((tab_id, child));
         }
     }
 
@@ -879,6 +895,38 @@ fn entry_destination(current: Option<&Location>, path: PathBuf) -> Location {
         };
     }
     Location::Directory(path)
+}
+
+fn folder_left_behind(from: &Location, to: &Location) -> Option<PathBuf> {
+    let child = from.fs_dir()?;
+    (child.parent()? == to.fs_dir()?).then(|| child.to_path_buf())
+}
+
+#[cfg(test)]
+mod folder_left_behind_tests {
+    use super::*;
+
+    #[test]
+    fn selects_the_child_only_when_landing_in_its_parent() {
+        let parent = std::env::temp_dir().join("atlas");
+        let child = parent.join("docs");
+        let dir = |p: &std::path::Path| Location::Directory(p.to_path_buf());
+
+        assert_eq!(
+            folder_left_behind(&dir(&child), &dir(&parent)),
+            Some(child.clone())
+        );
+        // Back to an unrelated folder, or into a subfolder - nothing to select.
+        assert_eq!(
+            folder_left_behind(&dir(&child), &dir(&std::env::temp_dir())),
+            None
+        );
+        assert_eq!(folder_left_behind(&dir(&parent), &dir(&child)), None);
+        assert_eq!(
+            folder_left_behind(&Location::RecycleBin, &dir(&parent)),
+            None
+        );
+    }
 }
 
 #[cfg(all(test, feature = "provider-host"))]

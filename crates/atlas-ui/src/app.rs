@@ -191,14 +191,8 @@ pub struct App {
     pub(crate) light_surfaces: bool,
     /// Dedicated channel for icon rasterisation results. Uses `Arc<RenderImage>` directly
     /// so GPUI types never enter atlas-model's `BgResult` enum.
-    pub(crate) icon_tx: flume::Sender<(
-        String,
-        Option<std::sync::Arc<crate::icon_theme::MultiResIcon>>,
-    )>,
-    pub(crate) icon_rx: flume::Receiver<(
-        String,
-        Option<std::sync::Arc<crate::icon_theme::MultiResIcon>>,
-    )>,
+    pub(crate) icon_tx: flume::Sender<icon_loader::IconResult>,
+    pub(crate) icon_rx: flume::Receiver<icon_loader::IconResult>,
     /// Cached `FilePanel` entities keyed by pane `TileId`. Reusing entities across
     /// `rebuild_dock_center` calls keeps gpui animation state alive on existing panes
     /// so they don't flash when a new split or close restructures the layout.
@@ -297,6 +291,8 @@ pub struct App {
         std::cell::RefCell<std::collections::HashMap<atlas_model::pane::TabId, GridFlipState>>,
     >,
     pub(crate) details_hover: Option<(TileId, usize)>,
+    /// Column-view row under the pointer: (pane, column, row).
+    pub(crate) miller_hover: Option<(TileId, usize, usize)>,
     pub(crate) miller_column_bounds: HashMap<(TileId, usize), gpui::Bounds<gpui::Pixels>>,
     /// User-chosen Miller column widths per (pane, column index), in zoom-independent px.
     pub(crate) miller_col_widths: HashMap<(TileId, usize), f32>,
@@ -410,6 +406,11 @@ pub struct App {
     /// Layout the sidebar shows right now. Flips halfway through the width
     /// spring so content never snaps to icons before the panel has narrowed.
     pub(crate) sidebar_visual_collapsed: bool,
+    /// The collapsed sidebar, shown at full width over the content while the
+    /// pointer (or a drag) rests on it (#80).
+    pub(crate) sidebar_peek: bool,
+    /// Pending open or close of the peek, so passing over the rail doesn't flash it.
+    pub(crate) sidebar_peek_task: Option<gpui::Task<()>>,
     pub(crate) sidebar_width_animating: bool,
 
     // ── Windows OLE drag-and-drop ──────────────────────────────────────────

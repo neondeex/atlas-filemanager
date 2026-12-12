@@ -1880,11 +1880,12 @@ impl App {
         let zoomed = (state.zoom - 1.0).abs() > 0.001;
         let (surface, border) = (cx.theme().popover, cx.theme().border);
         // Floating glass pill (Quick Look): appears on hover, stays while zoomed.
-        let pill = h_flex()
+        let pill = div()
             .absolute()
             .bottom(px(12.))
             .left_0()
             .right_0()
+            .flex()
             .justify_center()
             .child(
                 h_flex()
@@ -1897,7 +1898,6 @@ impl App {
                     .border_1()
                     .border_color(border.opacity(0.30))
                     .raised_surface()
-                    .occlude()
                     .child(
                         preview_button(
                             "preview-zoom-out",
@@ -1932,10 +1932,13 @@ impl App {
                     )
                     .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(border.opacity(0.5)))
                     .child(fit)
-                    .child(actual),
-            )
-            .opacity(if zoomed { 1. } else { 0. })
-            .group_hover("preview-image-stage", |s| s.opacity(1.));
+                    .child(actual)
+                    .cursor(gpui::CursorStyle::Arrow)
+                    .when(!zoomed, |pill| {
+                        pill.invisible()
+                            .group_hover("preview-image-stage", gpui::Styled::visible)
+                    }),
+            );
         div()
             .id("preview-image")
             .group("preview-image-stage")

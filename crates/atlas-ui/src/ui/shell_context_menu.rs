@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use atlas_model::ext_model::CommandRef;
+use atlas_model::file_entry::{SortColumn, SortDir};
 use atlas_model::git::{GitFileStatus, GitStatusMap};
 use atlas_model::settings::ViewMode;
 
@@ -50,7 +51,9 @@ const VIEW_GROUP: u32 = u32::MAX - 1;
 const NEW_GROUP: u32 = u32::MAX - 2;
 const PASTE_LINK_GROUP: u32 = u32::MAX - 3;
 const TAGS_GROUP: u32 = u32::MAX - 4;
-const GIT_GROUP: u32 = u32::MAX - 5;
+/// "Sort by" in the background menu, for every view (#88).
+const SORT_GROUP: u32 = u32::MAX - 5;
+const GIT_GROUP: u32 = u32::MAX - 6;
 
 /// One open cascading flyout submenu panel anchored beside its parent item.
 #[derive(Clone, Debug)]
@@ -62,6 +65,8 @@ pub(crate) struct FlyoutLevel {
     pub selected: Option<usize>,
     /// Scroll offset for tall flyout menus (e.g., long Send To / New lists).
     pub scroll_top: f32,
+    /// Keyboard navigation requested that the selected row be scrolled into view.
+    pub scroll_to_selected: bool,
 }
 
 fn native_open_with(item: &UiNativeItem) -> bool {
@@ -109,6 +114,16 @@ fn is_unc_network_path(path: &std::path::Path) -> bool {
     (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\"))
         || s.starts_with(r"\\?\UNC\")
         || s.starts_with("//")
+}
+
+/// UNC/NAS directory classification that does not guess from the local file-extension
+/// rule: UNC names are share-relative and may contain dots without being files (e.g.
+/// `Build.v2`). Only targets whose final component has no file-name portion are decided
+/// without metadata; anything else awaits the off-UI-thread resolution.
+fn unc_network_path_is_dir(path: &std::path::Path) -> bool {
+    path.file_name()
+        .map(|name| !name.to_string_lossy().contains('.'))
+        .unwrap_or(true)
 }
 
 /// Cache key for a selection: one token per path (`dir` or `.ext`), sorted.
@@ -473,6 +488,43 @@ const ATLAS_ITEMS_BACKGROUND: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::SelectAll, false),
 ];
 
+/// One entry of the "Sort by" group: a column, or a direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortChoice {
+    Column(SortColumn),
+    Dir(SortDir),
+}
+
+const SORT_CHOICES: [SortChoice; 6] = [
+    SortChoice::Column(SortColumn::Name),
+    SortChoice::Column(SortColumn::Modified),
+    SortChoice::Column(SortColumn::Size),
+    SortChoice::Column(SortColumn::Extension),
+    SortChoice::Dir(SortDir::Asc),
+    SortChoice::Dir(SortDir::Desc),
+];
+
+impl SortChoice {
+    fn label(self) -> String {
+        match self {
+            Self::Column(SortColumn::Name) => rust_i18n::t!("column_name"),
+            Self::Column(SortColumn::Modified) => rust_i18n::t!("column_modified"),
+            Self::Column(SortColumn::Size) => rust_i18n::t!("column_size"),
+            Self::Column(SortColumn::Extension | SortColumn::Kind) => rust_i18n::t!("column_type"),
+            Self::Dir(SortDir::Asc) => rust_i18n::t!("ctx_sort_ascending"),
+            Self::Dir(SortDir::Desc) => rust_i18n::t!("ctx_sort_descending"),
+        }
+        .to_string()
+    }
+
+    fn is_active(self, (col, dir): &(SortColumn, SortDir)) -> bool {
+        match self {
+            Self::Column(choice) => choice == *col,
+            Self::Dir(choice) => choice == *dir,
+        }
+    }
+}
+
 /// A logical (non-element) row, recomputed each frame and shared by the renderer
 /// and the keyboard handler so selection indices always agree.
 #[derive(Clone)]
@@ -506,6 +558,11 @@ enum CtxRow {
         active: bool,
         depth: u8,
     },
+    Sort {
+        choice: SortChoice,
+        active: bool,
+        depth: u8,
+    },
     Tag {
         id: atlas_model::tag_cache::TagId,
         name: String,
@@ -534,6 +591,7 @@ impl CtxRow {
                 | CtxRow::Native { .. }
                 | CtxRow::DesktopApp { .. }
                 | CtxRow::View { .. }
+                | CtxRow::Sort { .. }
                 | CtxRow::Tag { .. }
                 | CtxRow::TagCreate { .. }
         ) || {
@@ -552,7 +610,10 @@ impl CtxRow {
 impl App {
     /// Determine whether `path` is a directory without running synchronous disk
     /// `stat()` on UNC/NAS paths or already-listed entries during UI rendering.
-    fn path_is_dir_nonblocking(&self, path: &std::path::Path) -> bool {
+    /// `known_dir` carries directory knowledge gathered without a disk round-trip
+    /// (sidebar bookmarks are folders by definition), so UNC targets such as
+    /// `\\nas\share\Build.v2` keep directory actions.
+    fn path_is_dir_nonblocking(&self, path: &std::path::Path, known_dir: Option<bool>) -> bool {
         if let Some(ts) = self.state.tab_states.get(&self.state.focused_tile) {
             if let Some(entry) = ts.entries.iter().find(|e| e.path() == path) {
                 return entry.kind() == atlas_model::file_entry::FileKind::Dir;
@@ -568,10 +629,40 @@ impl App {
                 }
             }
         }
+        if let Some(known) = known_dir {
+            // Known from context (e.g. a sidebar bookmark, which is a folder by
+            // definition) without a disk stat.
+            return known;
+        }
         if is_unc_network_path(path) {
-            return path.extension().is_none();
+            // UNC/NAS directory membership is resolved by the network provider and
+            // the UI thread must not run a blocking stat here, so the file extension
+            // must not stand in for real metadata (e.g. `\\nas\share\Build.v2` is a
+            // folder). Sidebar bookmarks pass their known directory type through
+            // `known_dir`; unknown UNC targets are resolved off the UI thread instead
+            // of being guessed from the extension here.
+            return unc_network_path_is_dir(path);
         }
         path.is_dir()
+    }
+
+    /// Context-menu directory classification: sidebar bookmarks are folders by
+    /// definition, so bookmark targets (including UNC network shares such as
+    /// `\\nas\share\Build.v2`) keep directory actions without a disk probe.
+    fn ctx_path_is_dir(&self, path: &std::path::Path) -> bool {
+        self.path_is_dir_nonblocking(path, self.known_bookmark_dir(path))
+    }
+
+    /// Known directory type for a path gathered outside a disk round-trip; `None`
+    /// when the surrounding context does not establish it (e.g. regular files).
+    fn known_bookmark_dir(&self, path: &std::path::Path) -> Option<bool> {
+        self.state
+            .profiles
+            .active()
+            .bookmarks
+            .iter()
+            .any(|b| b.path.as_path() == path)
+            .then_some(true)
     }
 
     /// Open the right-click menu for `paths` anchored at `anchor` (window-logical
@@ -624,9 +715,7 @@ impl App {
             .and_then(|p| p.parent())
             .map(|p0| paths.iter().all(|p| p.parent() == Some(p0)))
             .unwrap_or(false)
-            || (cfg!(windows)
-                && paths.len() == 1
-                && atlas_core::cleanup::is_drive_root(&paths[0]));
+            || (cfg!(windows) && paths.len() == 1 && atlas_core::cleanup::is_drive_root(&paths[0]));
 
         let is_recycle_bin = self
             .state
@@ -662,7 +751,7 @@ impl App {
 
         #[cfg(windows)]
         let cache_key = if loading {
-            native_cache_key(&paths, false, |p| self.path_is_dir_nonblocking(p))
+            native_cache_key(&paths, false, |p| self.ctx_path_is_dir(p))
         } else {
             None
         };
@@ -838,6 +927,7 @@ impl App {
                             for f in &m.flyouts {
                                 let special = f.id == OPEN_WITH_GROUP
                                     || f.id == VIEW_GROUP
+                                    || f.id == SORT_GROUP
                                     || f.id == NEW_GROUP
                                     || f.id == PASTE_LINK_GROUP
                                     || f.id == TAGS_GROUP
@@ -867,17 +957,22 @@ impl App {
                             }
                         }
                         for (special_id, title, anchor_y) in reopen_flyouts {
-                            let resolved = special_id
-                                .or_else(|| title.as_deref().and_then(|t| submenu_id_by_title(&m.native, t)));
+                            let resolved = special_id.or_else(|| {
+                                title
+                                    .as_deref()
+                                    .and_then(|t| submenu_id_by_title(&m.native, t))
+                            });
                             if let Some(sub) = resolved {
                                 m.flyouts.push(FlyoutLevel {
                                     id: sub,
                                     anchor_y,
                                     selected: None,
                                     scroll_top: 0.0,
+                                    scroll_to_selected: false,
                                 });
                                 if sub != OPEN_WITH_GROUP
                                     && sub != VIEW_GROUP
+                                    && sub != SORT_GROUP
                                     && sub != NEW_GROUP
                                     && sub != PASTE_LINK_GROUP
                                     && sub != TAGS_GROUP
@@ -1029,7 +1124,7 @@ impl App {
             atlas_items = items;
         }
         if !state.background && !is_recycle_bin && !drive_root {
-            let single_dir = state.paths.len() == 1 && self.path_is_dir_nonblocking(&state.paths[0]);
+            let single_dir = state.paths.len() == 1 && self.ctx_path_is_dir(&state.paths[0]);
             if !single_dir {
                 atlas_items.retain(|(cmd, _)| !matches!(cmd, AtlasCmd::Paste));
             }
@@ -1048,8 +1143,7 @@ impl App {
             } else if !in_archive
                 && !state.paths.is_empty()
                 && state.paths.iter().all(|p| {
-                    !self.path_is_dir_nonblocking(p)
-                        && atlas_core::fs::archive::is_archive_path(p)
+                    !self.ctx_path_is_dir(p) && atlas_core::fs::archive::is_archive_path(p)
                 })
             {
                 // Place extraction actions right below Open on archive files.
@@ -1102,6 +1196,16 @@ impl App {
                     depth: 0,
                     submenu: true,
                     expanded: active_root_flyout == Some(VIEW_GROUP),
+                    disabled: false,
+                    is_default: false,
+                });
+                rows.push(CtxRow::Native {
+                    id: SORT_GROUP,
+                    title: rust_i18n::t!("ctx_sort_by").to_string(),
+                    icon: None,
+                    depth: 0,
+                    submenu: true,
+                    expanded: active_root_flyout == Some(SORT_GROUP),
                     disabled: false,
                     is_default: false,
                 });
@@ -1259,10 +1363,7 @@ impl App {
                         depth: 0,
                     });
                 }
-                cand_titles.push(format!(
-                    "{tags_label} {}",
-                    rust_i18n::t!("ctx_new_tag")
-                ));
+                cand_titles.push(format!("{tags_label} {}", rust_i18n::t!("ctx_new_tag")));
                 cands.push(CtxRow::TagCreate { depth: 0 });
             }
             for cmd in git_cmds.iter().flatten() {
@@ -1275,6 +1376,19 @@ impl App {
                     cands.push(CtxRow::View {
                         preset: *preset,
                         active: *preset == current_view,
+                        depth: 0,
+                    });
+                }
+                let sort = self.focused_sort();
+                for choice in SORT_CHOICES {
+                    cand_titles.push(format!(
+                        "{} {}",
+                        rust_i18n::t!("ctx_sort_by"),
+                        choice.label()
+                    ));
+                    cands.push(CtxRow::Sort {
+                        choice,
+                        active: choice.is_active(&sort),
                         depth: 0,
                     });
                 }
@@ -1383,6 +1497,20 @@ impl App {
                 rows.push(CtxRow::View {
                     preset: *preset,
                     active: *preset == current_view,
+                    depth: 1,
+                });
+            }
+            return rows;
+        }
+        if group_id == SORT_GROUP {
+            let sort = self.focused_sort();
+            for choice in SORT_CHOICES {
+                if choice == SortChoice::Dir(SortDir::Asc) {
+                    rows.push(CtxRow::Separator);
+                }
+                rows.push(CtxRow::Sort {
+                    choice,
+                    active: choice.is_active(&sort),
                     depth: 1,
                 });
             }
@@ -1501,6 +1629,8 @@ impl App {
                         Some(MenuIcon::Theme(AtlasIcon::Grid))
                     } else if *id == VIEW_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Eye))
+                    } else if *id == SORT_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::SortAscending))
                     } else if *id == PASTE_LINK_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Clipboard))
                     } else if *id == TAGS_GROUP {
@@ -1537,6 +1667,23 @@ impl App {
                     }
                     .into();
                     item.icon = Some(MenuIcon::Theme(preset.icon()));
+                    item.depth = 0;
+                    item.emphasized = *active;
+                    if *active {
+                        item.shortcut = Some("\u{2713}".into());
+                    }
+                }
+                CtxRow::Sort {
+                    choice,
+                    active,
+                    depth,
+                } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!("{} {}", rust_i18n::t!("ctx_sort_by"), choice.label())
+                    } else {
+                        choice.label()
+                    }
+                    .into();
                     item.depth = 0;
                     item.emphasized = *active;
                     if *active {
@@ -1637,6 +1784,7 @@ impl App {
             menu.flyouts[level].anchor_y = anchor_y;
             if select_first {
                 menu.flyouts[level].selected = Some(0);
+                menu.flyouts[level].scroll_to_selected = true;
             }
             return;
         }
@@ -1646,6 +1794,7 @@ impl App {
             anchor_y,
             selected: select_first.then_some(0),
             scroll_top: 0.0,
+            scroll_to_selected: false,
         });
         let menu_id = menu.menu_id;
         let stale = menu.stale;
@@ -1663,6 +1812,7 @@ impl App {
                         });
                     }
                 } else if id != VIEW_GROUP
+                    && id != SORT_GROUP
                     && id != NEW_GROUP
                     && id != PASTE_LINK_GROUP
                     && id != TAGS_GROUP
@@ -1978,8 +2128,7 @@ impl App {
                     continue;
                 }
                 let sub_ink = self.build_menu_ink(&sub_rows, &menu_paths, true);
-                let sub_content_h =
-                    (sub_rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
+                let sub_content_h = (sub_rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
                 let sub_w = (264.0 * zoom).min((ww - 16.0).max(120.0));
                 let sub_max_h = MAX_H.min((wh - 24.0).max(160.0));
                 let sub_h = (sub_content_h + 2.0 * zoom).min(sub_max_h);
@@ -2011,6 +2160,25 @@ impl App {
                         .nth(ord)
                         .map(|(i, _)| i)
                 });
+                if flyout.scroll_to_selected {
+                    let next_scroll = sub_selected_idx.map(|index| {
+                        let row_top = sub_row_tops.get(index).copied().unwrap_or(0.0);
+                        let row_bottom = row_top + sub_ink[index].height(zoom);
+                        let viewport = (sub_h - 2.0 * zoom).max(1.0);
+                        crate::ui::dg::menu::visible_scroll_top(
+                            flyout.scroll_top,
+                            viewport,
+                            row_top,
+                            row_bottom,
+                        )
+                    });
+                    if let Some(m) = self.ctx_menu.as_mut().filter(|m| m.menu_id == menu_id) {
+                        if let Some(f) = m.flyouts.get_mut(level_idx) {
+                            f.scroll_top = next_scroll.unwrap_or(f.scroll_top);
+                            f.scroll_to_selected = false;
+                        }
+                    }
+                }
                 let sub_snapshot = Rc::new(sub_rows);
                 let sub_hover_rows = sub_snapshot.clone();
                 let sub_hover_tops = sub_row_tops.clone();
@@ -2036,10 +2204,7 @@ impl App {
                                 .as_ref()
                                 .and_then(|m| m.flyouts.get(level_idx))
                                 .map_or(0.0, |f| f.scroll_top);
-                            if let Some(m) = this
-                                .ctx_menu
-                                .as_mut()
-                                .filter(|m| m.menu_id == menu_id)
+                            if let Some(m) = this.ctx_menu.as_mut().filter(|m| m.menu_id == menu_id)
                             {
                                 if let Some(f) = m.flyouts.get_mut(level_idx) {
                                     if f.selected != Some(ordinal) {
@@ -2063,7 +2228,12 @@ impl App {
                                         .get(level_idx + 1)
                                         .is_some_and(|f| f.id == nested_id)
                                 });
-                                this.open_ctx_flyout(level_idx + 1, nested_id, child_anchor_y, false);
+                                this.open_ctx_flyout(
+                                    level_idx + 1,
+                                    nested_id,
+                                    child_anchor_y,
+                                    false,
+                                );
                                 if !was_open {
                                     changed = true;
                                 }
@@ -2085,11 +2255,7 @@ impl App {
                     move |index: usize, window: &mut Window, cx: &mut gpui::App| {
                         let row_top_rel = sub_act_tops.get(index).copied().unwrap_or(0.0);
                         sub_act_view.update(cx, |this, cx| {
-                            if this
-                                .ctx_menu
-                                .as_ref()
-                                .is_some_and(|m| m.menu_id == menu_id)
-                            {
+                            if this.ctx_menu.as_ref().is_some_and(|m| m.menu_id == menu_id) {
                                 if let Some(row) = sub_snapshot.get(index) {
                                     let cur_scroll = this
                                         .ctx_menu
@@ -2150,7 +2316,8 @@ impl App {
                                 .filter(|m| m.menu_id == menu_id)
                                 .and_then(|m| m.flyouts.get_mut(level_idx))
                             {
-                                f.scroll_top = (f.scroll_top - dy).clamp_lenient(0.0, sub_max_scroll);
+                                f.scroll_top =
+                                    (f.scroll_top - dy).clamp_lenient(0.0, sub_max_scroll);
                                 cx.notify();
                             }
                         });
@@ -2328,6 +2495,9 @@ impl App {
                         } else if let Some(f) = m.flyouts.get_mut(active_level - 1) {
                             let next = f.selected.map_or(0, |cur| (cur + 1) % count);
                             f.selected = Some(next);
+                            // Keep the (possibly wrapped) selection visible, mirroring
+                            // the scroll-to-selection behavior of the root list.
+                            f.scroll_to_selected = true;
                             m.flyouts.truncate(active_level);
                         }
                     }
@@ -2342,8 +2512,13 @@ impl App {
                             m.scroll_to_selected = true;
                             m.flyouts.clear();
                         } else if let Some(f) = m.flyouts.get_mut(active_level - 1) {
-                            let next = f.selected.map_or(count - 1, |cur| (cur + count - 1) % count);
+                            let next = f
+                                .selected
+                                .map_or(count - 1, |cur| (cur + count - 1) % count);
                             f.selected = Some(next);
+                            // Keep the (possibly wrapped) selection visible, mirroring
+                            // the scroll-to-selection behavior of the root list.
+                            f.scroll_to_selected = true;
                             m.flyouts.truncate(active_level);
                         }
                     }
@@ -2370,9 +2545,7 @@ impl App {
                             if active_level == 0 {
                                 f32::from(m.anchor.y) + 44.0
                             } else {
-                                m.flyouts
-                                    .get(active_level - 1)
-                                    .map_or(80.0, |f| f.anchor_y)
+                                m.flyouts.get(active_level - 1).map_or(80.0, |f| f.anchor_y)
                             }
                         });
                         self.open_ctx_flyout(active_level, *id, anchor_y, true);
@@ -2409,9 +2582,7 @@ impl App {
                         if active_level == 0 {
                             f32::from(m.anchor.y) + 44.0
                         } else {
-                            m.flyouts
-                                .get(active_level - 1)
-                                .map_or(80.0, |f| f.anchor_y)
+                            m.flyouts.get(active_level - 1).map_or(80.0, |f| f.anchor_y)
                         }
                     });
                     self.activate_ctx_row_at(&row, active_level, anchor_y, window, cx);
@@ -2455,6 +2626,7 @@ impl App {
                 self.run_ctx_desktop_app(&app, cx);
             }
             CtxRow::View { preset, .. } => self.run_ctx_view(*preset, cx),
+            CtxRow::Sort { choice, .. } => self.run_ctx_sort(*choice, cx),
             CtxRow::Tag { id, assigned, .. } => self.toggle_ctx_tag(*id, *assigned, cx),
             CtxRow::TagCreate { .. } => self.open_ctx_create_tag(cx),
             #[cfg(windows)]
@@ -2487,19 +2659,39 @@ impl App {
             return;
         };
         let tile = self.state.focused_tile;
-        match atlas_win_space::shell_new::create_from_template(&dir, &template) {
-            Ok(created) => {
-                self.pending_select = Some((tile, created.clone()));
-                self.pending_rename = Some((tile, created.clone(), true));
-                let affected = self.affected_tabs_for_path(&created);
-                self.refresh_tabs(affected);
-                cx.notify();
+        // Creating a template can block on slow (e.g. SMB) destinations, so it
+        // runs on a worker thread; selection/rename are applied on the UI
+        // thread when the completion event drains, and only if the captured
+        // pane still shows the destination directory.
+        let Some(queue) = self.dnd.as_ref().map(|dnd| dnd.action_queue.clone()) else {
+            match atlas_win_space::shell_new::create_from_template(&dir, &template) {
+                Ok(created) => {
+                    self.pending_select = Some((tile, created.clone()));
+                    self.pending_rename = Some((tile, created.clone(), true));
+                    let affected = self.affected_tabs_for_path(&created);
+                    self.refresh_tabs(affected);
+                    cx.notify();
+                }
+                Err(err) => {
+                    self.toast_error(format!("Failed to create {}: {err}", template.label));
+                    cx.notify();
+                }
             }
-            Err(err) => {
-                self.toast_error(format!("Failed to create {}: {err}", template.label));
-                cx.notify();
+            return;
+        };
+        let label = template.label.clone();
+        std::thread::spawn(move || {
+            let event = match atlas_win_space::shell_new::create_from_template(&dir, &template) {
+                Ok(path) => crate::dnd::windows::DndEvent::ShellNewCreated { tile, dir, path },
+                Err(err) => {
+                    crate::dnd::windows::DndEvent::Error(format!("Failed to create {label}: {err}"))
+                }
+            };
+            if let Some(mut events) = queue.lock().or_else(atlas_model::sync::recover).ok() {
+                events.push(event);
             }
-        }
+            crate::ui_wake::wake();
+        });
     }
 
     fn run_ctx_view(&mut self, preset: ViewPreset, cx: &mut Context<Self>) {
@@ -2510,6 +2702,24 @@ impl App {
             None => self.set_pane_view_mode(pane, preset.view_mode()),
         };
         cx.notify();
+    }
+
+    fn run_ctx_sort(&mut self, choice: SortChoice, cx: &mut Context<Self>) {
+        self.close_ctx_menu(cx);
+        let (col, dir) = self.focused_sort();
+        let (col, dir) = match choice {
+            SortChoice::Column(col) => (col, dir),
+            SortChoice::Dir(dir) => (col, dir),
+        };
+        self.process_actions([Action::SetSort { col, dir }]);
+        cx.notify();
+    }
+
+    /// Sort column and direction of the focused pane.
+    fn focused_sort(&self) -> (SortColumn, SortDir) {
+        self.tab_data_for(self.state.focused_tile)
+            .map(|tab| (tab.sort_col.clone(), tab.sort_dir.clone()))
+            .unwrap_or_default()
     }
 
     fn toggle_ctx_tag(
@@ -2657,9 +2867,9 @@ impl App {
                     cx.spawn(async move |this, cx| {
                         let res = cx
                             .background_executor()
-                            .spawn(async move {
-                                atlas_win_space::drive_ops::eject_drive(&drive_path)
-                            })
+                            .spawn(
+                                async move { atlas_win_space::drive_ops::eject_drive(&drive_path) },
+                            )
                             .await;
                         let _ = this.update(cx, |app, cx| {
                             match res {
@@ -2760,7 +2970,7 @@ impl App {
             }
             AtlasCmd::Paste => {
                 let dest = match menu_paths.as_slice() {
-                    [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
+                    [single] if self.ctx_path_is_dir(single) => Some(single.clone()),
                     _ => self
                         .state
                         .active_tab_data()
@@ -2773,7 +2983,7 @@ impl App {
             #[cfg(any(windows, target_os = "linux"))]
             AtlasCmd::PasteShortcut => {
                 let dest = match menu_paths.as_slice() {
-                    [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
+                    [single] if self.ctx_path_is_dir(single) => Some(single.clone()),
                     _ => self
                         .effective_pane_location(self.state.focused_tile)
                         .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf())),
@@ -2784,7 +2994,7 @@ impl App {
             }
             AtlasCmd::PasteSymlink => {
                 let dest = match menu_paths.as_slice() {
-                    [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
+                    [single] if self.ctx_path_is_dir(single) => Some(single.clone()),
                     _ => self
                         .effective_pane_location(self.state.focused_tile)
                         .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf())),
@@ -2977,10 +3187,10 @@ impl App {
             cx.notify();
             return;
         }
-        if id == VIEW_GROUP {
+        if id == VIEW_GROUP || id == SORT_GROUP {
             if let Some(menu) = self.ctx_menu.as_mut() {
-                if !menu.expanded.remove(&VIEW_GROUP) {
-                    menu.expanded.insert(VIEW_GROUP);
+                if !menu.expanded.remove(&id) {
+                    menu.expanded.insert(id);
                 }
                 menu.scroll_to_selected = true;
             }
@@ -3273,15 +3483,14 @@ fn native_new_submenu(item: &UiNativeItem) -> bool {
         return true;
     }
     let label = item.title.replace('&', "").trim().to_lowercase();
-    matches!(label.as_str(), "new" | "nuevo" | "neu" | "nouveau" | "nuovo" | "novo")
+    matches!(
+        label.as_str(),
+        "new" | "nuevo" | "neu" | "nouveau" | "nuovo" | "novo"
+    )
 }
 
 /// Append one level of native items as compact rows (submenus open as side flyouts).
-fn push_native_level(
-    items: &[UiNativeItem],
-    active_flyout: Option<u32>,
-    out: &mut Vec<CtxRow>,
-) {
+fn push_native_level(items: &[UiNativeItem], active_flyout: Option<u32>, out: &mut Vec<CtxRow>) {
     for it in items {
         match &it.kind {
             UiItemKind::Separator => out.push(CtxRow::Separator),
@@ -3512,6 +3721,25 @@ fn raw_icon_to_texture(raw: crate::shell_menu::RawIcon) -> Option<Arc<RenderImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_group_checks_the_current_column_and_direction() {
+        let current = (SortColumn::Modified, SortDir::Desc);
+        let checked: Vec<_> = SORT_CHOICES
+            .into_iter()
+            .filter(|choice| choice.is_active(&current))
+            .collect();
+        assert_eq!(
+            checked,
+            [
+                SortChoice::Column(SortColumn::Modified),
+                SortChoice::Dir(SortDir::Desc)
+            ]
+        );
+        // Kind and Extension both read as "Type".
+        assert!(SortChoice::Column(SortColumn::Extension)
+            .is_active(&(SortColumn::Extension, SortDir::Asc)));
+    }
 
     #[test]
     fn view_presets_round_trip_and_snap_grid_sizes() {

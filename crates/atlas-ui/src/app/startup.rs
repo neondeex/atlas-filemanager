@@ -36,9 +36,13 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let profiles = load_profiles();
-        let preload_session = initial_paths.is_empty()
-            && std::env::var_os("ATLAS_TAB_TRANSFER_TOKEN").is_none();
-        let restored_tree = if preload_session { load_session() } else { None };
+        let preload_session =
+            initial_paths.is_empty() && std::env::var_os("ATLAS_TAB_TRANSFER_TOKEN").is_none();
+        let restored_tree = if preload_session {
+            load_session()
+        } else {
+            None
+        };
         let ext_enabled = atlas_core::util::config::load_ext_enabled();
         #[cfg(feature = "provider-host")]
         let cloud_remotes = atlas_core::util::config::load_cloud_remotes();
@@ -272,7 +276,10 @@ impl App {
                     .into_iter()
                     .map(|(ext, path)| (ext, std::path::PathBuf::from(path)))
                     .collect();
-                (crate::icon_theme::IconThemeIndex::from_mappings(paths), false)
+                (
+                    crate::icon_theme::IconThemeIndex::from_mappings(paths),
+                    false,
+                )
             };
             tracing::info!(
                 total_ms = startup_started.elapsed().as_millis(),
@@ -291,7 +298,7 @@ impl App {
                     let _ = this.update(cx, |app, cx| {
                         if app.icon_theme.is_none() {
                             app.icon_theme = Some(theme);
-                            app.icon_cache.clear();
+                            app.reset_icon_cache();
                             app.relist_panes(|_| true);
                             cx.notify();
                         }
@@ -563,9 +570,8 @@ impl App {
                             "icon.svg",
                             crate::app::ext::ICON_MANAGER_ICON,
                         );
-                        let runtime_tools_src =
-                            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                                .join("../../extensions/runtime-tools");
+                        let runtime_tools_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("../../extensions/runtime-tools");
                         let _ = atlas_core::ext::install::ensure_bundled(
                             "conversion-pandoc",
                             crate::app::ext::CONVERSION_PANDOC_MANIFEST,
@@ -607,9 +613,10 @@ impl App {
                                     if r.auto_mount
                                         && r.access == atlas_core::cloud::AccessKind::Mount
                                     {
-                                        let _ = ext_cloud_tx.send(
-                                            atlas_core::cloud::CloudCmd::Mount { id: r.id.clone() },
-                                        );
+                                        let _ =
+                                            ext_cloud_tx.send(atlas_core::cloud::CloudCmd::Mount {
+                                                id: r.id.clone(),
+                                            });
                                     }
                                 }
                             }
@@ -754,7 +761,8 @@ impl App {
         if std::env::var_os("ATLAS_DISABLE_SEARCH_SERVICE").is_none() {
             rt.spawn(async {
                 tokio::time::sleep(Duration::from_millis(400)).await;
-                let _ = tokio::task::spawn_blocking(atlas_core::search::ensure_service_started).await;
+                let _ =
+                    tokio::task::spawn_blocking(atlas_core::search::ensure_service_started).await;
             });
         }
 
@@ -803,13 +811,12 @@ impl App {
                             "previous session crashed"
                         );
                         let _ = this.update(cx, |app, cx| {
-                            app.state
-                                .overlay
-                                .op_errors
-                                .push_back(atlas_model::overlay::Toast::new(
+                            app.state.overlay.op_errors.push_back(
+                                atlas_model::overlay::Toast::new(
                                     rust_i18n::t!("crash_previous_session").into_owned(),
                                     atlas_model::overlay::ToastKind::Error,
-                                ));
+                                ),
+                            );
                             cx.notify();
                         });
                     }
@@ -912,6 +919,7 @@ impl App {
             file_surface_shapes: Default::default(),
             list_hit: HashMap::new(),
             list_hover: None,
+            miller_hover: None,
             grid_flip_states: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
 
             details_hover: None,
@@ -973,6 +981,8 @@ impl App {
             sidebar_width_dirty: true,
             sidebar_render_width: None,
             sidebar_visual_collapsed: false,
+            sidebar_peek: false,
+            sidebar_peek_task: None,
             sidebar_width_animating: false,
             #[cfg(windows)]
             hwnd: hwnd_opt,

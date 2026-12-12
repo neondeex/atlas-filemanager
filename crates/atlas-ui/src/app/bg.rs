@@ -191,9 +191,9 @@ impl App {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             for (tab, _) in tabs {
-                let is_tree = self.tab_data_for(tab).is_some_and(|p| {
-                    p.view_mode == atlas_model::settings::ViewMode::Tree
-                });
+                let is_tree = self
+                    .tab_data_for(tab)
+                    .is_some_and(|p| p.view_mode == atlas_model::settings::ViewMode::Tree);
                 if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                     let mut entries = ts.entries.to_vec();
                     let mut changed = false;
@@ -556,6 +556,22 @@ impl App {
                     had = true;
                     continue;
                 }
+                DndEvent::ShellNewCreated { tile, dir, path } => {
+                    had = true;
+                    // Selection/rename land on the UI thread only if the
+                    // captured pane still shows the destination directory.
+                    let still_shows = self
+                        .tab_data_for(tile)
+                        .and_then(|t| t.location.fs_dir())
+                        .is_some_and(|current| current == dir.as_path());
+                    if still_shows {
+                        self.pending_select = Some((tile, path.clone()));
+                        self.pending_rename = Some((tile, path.clone(), true));
+                    }
+                    let affected = self.affected_tabs_for_path(&path);
+                    self.refresh_tabs(affected);
+                    continue;
+                }
                 DndEvent::Error(msg) => {
                     had = true;
                     self.toast_error(msg);
@@ -777,18 +793,17 @@ impl App {
             }
         }
         let icon_len = icon_results.len();
-        let icon_changed = !icon_results.is_empty();
+        // Pane content views are cached and only repaint through their pane
+        // signal, so a landed raster must notify every pane, not just App.
+        let icon_changed = self.apply_icon_results(icon_results);
+        info.notify_all |= icon_changed;
+
         let mut changed = icon_changed | self.poll_vault();
-        for (key, result) in icon_results {
-            let state = match result {
-                Some(tex) => crate::icon_theme::IconState::Ready(tex),
-                None => crate::icon_theme::IconState::Missing,
-            };
-            self.icon_cache.insert(key, state);
-        }
         changed |= info.changed;
-        let notify_panes_len = info.notify_panes.len();
+
         crate::perf::event(|| {
+            let notify_panes_len = info.notify_panes.len();
+
             format!(
                 "bg.drain icons={icon_len} results={results_len} changed={changed} notify_all={} notify_panes={notify_panes_len} dirty={}",
                 info.notify_all, self.dirty_panes.len()
@@ -796,7 +811,7 @@ impl App {
         });
 
         // Apply pane notifications now that state mutation is done.
-        if info.notify_all {
+        if info.notify_all || self.dirty_all_panes {
             self.dirty_all_panes = false;
             self.dirty_panes.clear();
             self.notify_all_panes(cx);
@@ -862,15 +877,11 @@ impl App {
             }
         }
         let icon_len = icon_results.len();
-        let icon_changed = !icon_results.is_empty();
+        // Pane content views are cached and only repaint through their pane
+        // signal, so a landed raster must notify every pane, not just App.
+        let icon_changed = self.apply_icon_results(icon_results);
+        info.notify_all |= icon_changed;
         let mut changed = icon_changed | self.poll_vault();
-        for (key, result) in icon_results {
-            let state = match result {
-                Some(tex) => crate::icon_theme::IconState::Ready(tex),
-                None => crate::icon_theme::IconState::Missing,
-            };
-            self.icon_cache.insert(key, state);
-        }
         changed |= info.changed;
         let notify_panes_len = info.notify_panes.len();
         crate::perf::event(|| {
@@ -1180,11 +1191,6 @@ impl App {
                                         }
                                     }
                                 }
-                            }
-                            // Select the first entry only if it's a new tab.
-                            // armed_appear means that this is a real navigation, not a watcher refresh
-                            if armed_appear {
-                                ts.settle_fresh_listing_selection();
                             }
                         }
                     }

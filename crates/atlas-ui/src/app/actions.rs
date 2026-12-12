@@ -230,8 +230,14 @@ impl App {
                     self.state.settings.show_sidebar = !self.state.settings.show_sidebar;
                     atlas_core::util::config::save_settings(&self.state.settings);
                 }
+                Action::SetSidebarPeek(open) => {
+                    self.sidebar_peek_task = None;
+                    self.sidebar_peek = open && self.state.settings.sidebar_collapsed;
+                }
                 Action::ToggleSidebarCollapsed => {
                     self.state.settings.sidebar_collapsed = !self.state.settings.sidebar_collapsed;
+                    self.sidebar_peek = false;
+                    self.sidebar_peek_task = None;
                     self.sidebar_width_dirty = true;
                     atlas_core::util::config::save_settings(&self.state.settings);
                 }
@@ -960,7 +966,9 @@ impl App {
                                 ts.miller
                                     .columns
                                     .iter()
-                                    .filter(|c| c.load_state == atlas_model::tab::LoadState::Loading)
+                                    .filter(|c| {
+                                        c.load_state == atlas_model::tab::LoadState::Loading
+                                    })
                                     .map(|c| c.location.clone())
                                     .collect()
                             })
@@ -1720,9 +1728,22 @@ impl App {
                     }
                     atlas_core::util::config::save_profiles(&self.state.profiles);
                 }
+                Action::TogglePlaceHidden(place) => {
+                    use atlas_model::profiles::HiddenPlacesFeature;
+                    let profile = self.state.profiles.active_mut();
+                    let mut hidden = profile.scoped::<HiddenPlacesFeature>();
+                    if let Some(at) = hidden.iter().position(|p| *p == place) {
+                        hidden.remove(at);
+                    } else {
+                        hidden.push(place);
+                    }
+                    profile.set_scoped::<HiddenPlacesFeature>(&hidden);
+                    atlas_core::util::config::save_profiles(&self.state.profiles);
+                }
                 Action::ResetSidebarSections => {
-                    self.state.profiles.active_mut().sidebar_sections =
-                        atlas_model::profiles::default_sections();
+                    let profile = self.state.profiles.active_mut();
+                    profile.sidebar_sections = atlas_model::profiles::default_sections();
+                    profile.set_scoped::<atlas_model::profiles::HiddenPlacesFeature>(&Vec::new());
                     atlas_core::util::config::save_profiles(&self.state.profiles);
                 }
                 Action::RemoveBookmark(idx) => {

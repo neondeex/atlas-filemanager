@@ -13,6 +13,7 @@
 //! require it. All callers outside `dnd/windows/` are 100% safe.
 #![allow(unsafe_code)]
 
+mod archiver_drop;
 pub mod clipboard_formats;
 pub mod data_object;
 mod drop_description;
@@ -48,6 +49,12 @@ pub enum DndEvent {
     },
     TabTransferAccepted {
         tab: atlas_model::layout_tree::TileId,
+    },
+    /// A ShellNew template file was created on a worker thread in `dir`.
+    ShellNewCreated {
+        tile: atlas_model::layout_tree::TileId,
+        dir: PathBuf,
+        path: PathBuf,
     },
     /// Current drag cursor position over the Atlas window.
     DragOver {

@@ -442,6 +442,9 @@ impl App {
         if self.drag_hover.reference_drag {
             return scrolled; // Reordering references never spring-loads a folder.
         }
+        if !self.drag_hover_opens(&target) {
+            return scrolled;
+        }
         let delay = match target.kind {
             DragHoverKind::Nav => NAV_HOVER_DELAY,
             DragHoverKind::Folder => FOLDER_HOVER_DELAY,
@@ -495,6 +498,29 @@ impl App {
         true
     }
 
+    /// Whether dwelling on `target` during a drag should open it. In the column
+    /// view a column's background already shows its folder, and so does a
+    /// folder row that is open as a column further right. Opening either again
+    /// would only close the columns after it, losing the place the user is
+    /// aiming for (#71), so both stay plain drop targets.
+    fn drag_hover_opens(&self, target: &DragHoverTarget) -> bool {
+        let (pane, path) = match &target.id {
+            DragHoverId::Column(..) => return false,
+            DragHoverId::Folder(pane, path) => (*pane, path),
+            _ => return true,
+        };
+        let columns = self
+            .tab_data_for(pane)
+            .filter(|tab| tab.view_mode == atlas_model::settings::ViewMode::Miller)
+            .and_then(|_| self.state.tab_states.get(&pane));
+        !columns.is_some_and(|ts| {
+            ts.miller
+                .columns
+                .iter()
+                .any(|column| column.location.fs_dir() == Some(path.as_path()))
+        })
+    }
+
     /// The destination is visible immediately; dwell/navigation feedback is a
     /// separate layer so the user never has to wait for spring-loading to aim.
     pub(crate) fn render_drag_hover_blink(
@@ -507,12 +533,21 @@ impl App {
         if destination.is_none() && navigation.is_none() {
             return None;
         }
+        // Target bounds and the cursor are window coordinates, but this layer is
+        // a child of the app root, which Linux client decorations inset by the
+        // window shadow and border. Anchoring at the window origin keeps the
+        // frames and badge on the element under the pointer
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .children(destination)
-                .children(navigation)
+            gpui::anchored()
+                .position(gpui::Point::default())
+                .child(
+                    div()
+                        .relative()
+                        .w(window.viewport_size().width)
+                        .h(window.viewport_size().height)
+                        .children(destination)
+                        .children(navigation),
+                )
                 .into_any_element(),
         )
     }

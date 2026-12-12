@@ -326,7 +326,11 @@ pub enum Action {
         index: usize,
         hidden: bool,
     },
+    /// Show or hide one Places row (`"desktop"`, `"recycle-bin"`, …).
+    TogglePlaceHidden(String),
     ResetSidebarSections,
+    /// Show the collapsed sidebar at full width over the content, or hide it.
+    SetSidebarPeek(bool),
     RemoveBookmark(usize),
     AddBookmark {
         name: String,

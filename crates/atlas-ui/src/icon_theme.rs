@@ -51,7 +51,13 @@ impl MultiResIcon {
     /// ~1.33× headroom keeps SVG/raster silhouettes sharp without upscaling blur.
     #[inline]
     pub fn for_size(&self, px: f32) -> Arc<RenderImage> {
-        let px = px * icon_scale();
+        self.for_size_at_scale(px, icon_scale())
+    }
+
+    /// [`Self::for_size`] with an explicit window scale (the global one is shared, so
+    /// tests must not depend on it).
+    pub fn for_size_at_scale(&self, px: f32, scale: f32) -> Arc<RenderImage> {
+        let px = px * scale;
         if px <= 24.0 {
             self.small.clone()
         } else if px <= 48.0 {
@@ -107,6 +113,15 @@ impl IconThemeIndex {
         self.ext_to_svg
             .get(&ext.to_ascii_lowercase())
             .map(PathBuf::as_path)
+    }
+
+    /// SVG path for an `icon_key`.
+    pub fn svg_for_key(&self, key: &str) -> Option<&Path> {
+        match key {
+            "/" => self.default_folder.as_deref(),
+            "" => self.default_file.as_deref(),
+            ext => self.svg_for_ext(ext),
+        }
     }
 
     /// Build an index directly from `extension → absolute SVG path` mappings, e.g.
