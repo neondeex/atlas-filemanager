@@ -964,9 +964,9 @@ impl App {
         };
         let can_stage = any(GitStatusMap::has_unstaged);
         let can_unstage = any(GitStatusMap::has_staged);
-        let all_ignored = paths.iter().all(|p| {
-            status.as_ref().and_then(|map| map.get(p)) == Some(GitFileStatus::Ignored)
-        });
+        let all_ignored = paths
+            .iter()
+            .all(|p| status.as_ref().and_then(|map| map.get(p)) == Some(GitFileStatus::Ignored));
         let mut cmds = Vec::new();
         if can_stage {
             cmds.push(AtlasCmd::GitStage);
