@@ -728,6 +728,22 @@ fn git_command(repo_root: &Path) -> std::process::Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    #[cfg(target_os = "macos")]
+    {
+        // Apps started from Finder get a bare PATH without Homebrew's folders.
+        let mut dirs = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ];
+        dirs.extend(
+            std::env::var_os("PATH")
+                .iter()
+                .flat_map(std::env::split_paths),
+        );
+        if let Ok(path) = std::env::join_paths(dirs) {
+            command.env("PATH", path);
+        }
+    }
     command
 }
 
