@@ -477,6 +477,7 @@ impl Element for MillerDgElement {
         let col_h = f32::from(bounds.size.height);
         let content_mask = window.content_mask().bounds;
         let has_gpui_drag = cx.has_active_drag();
+        let dark = gpui_component::ActiveTheme::theme(cx).is_dark();
 
         let mut prepaint_cols = app_entity.update(cx, |app, cx| {
             let is_drag_active = app.is_drag_active(has_gpui_drag);
@@ -641,6 +642,7 @@ impl Element for MillerDgElement {
                 }
 
                 let show_checkboxes = col.selection.selected.len() > 1;
+                let git_status = app.state.git_status(pane_id);
                 let mut prepared_rows = Vec::with_capacity(end_idx.saturating_sub(start_idx));
 
                 for (position, idx) in visible.iter().copied().enumerate().take(end_idx).skip(start_idx) {
@@ -695,7 +697,12 @@ impl Element for MillerDgElement {
                     let name_color = if selected && !editing {
                         colors.accent_fg
                     } else {
-                        colors.fg
+                        crate::ui::git_status::name_color(
+                            git_status.as_deref(),
+                            &entry.path(),
+                            colors.fg,
+                            dark,
+                        )
                     };
                     let name_line = shape_text_truncated(
                         &entry.name,

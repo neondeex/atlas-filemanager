@@ -8,13 +8,14 @@
 
 use atlas_model::clamp::ClampLenient;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use atlas_model::ext_model::CommandRef;
 use atlas_model::file_entry::{SortColumn, SortDir};
+use atlas_model::git::{GitFileStatus, GitStatusMap};
 use atlas_model::settings::ViewMode;
 
 use crate::ui::dg::{motion::RetainedSpring, DgTextInputState};
@@ -52,6 +53,7 @@ const PASTE_LINK_GROUP: u32 = u32::MAX - 3;
 const TAGS_GROUP: u32 = u32::MAX - 4;
 /// "Sort by" in the background menu, for every view (#88).
 const SORT_GROUP: u32 = u32::MAX - 5;
+const GIT_GROUP: u32 = u32::MAX - 6;
 
 /// One open cascading flyout submenu panel anchored beside its parent item.
 #[derive(Clone, Debug)]
@@ -239,6 +241,11 @@ enum AtlasCmd {
     OpenTerminal,
     Refresh,
     SelectAll,
+    GitStage,
+    GitUnstage,
+    GitDiscard,
+    GitIgnore,
+    GitChanges,
 }
 
 impl AtlasCmd {
@@ -263,6 +270,11 @@ impl AtlasCmd {
             Self::OpenTerminal => rust_i18n::t!("cmd_files_open_terminal_title").to_string(),
             Self::Refresh => rust_i18n::t!("cmd_nav_refresh_title").to_string(),
             Self::SelectAll => rust_i18n::t!("root_select_all").to_string(),
+            Self::GitStage => rust_i18n::t!("git_stage").to_string(),
+            Self::GitUnstage => rust_i18n::t!("git_unstage").to_string(),
+            Self::GitDiscard => rust_i18n::t!("git_discard").to_string(),
+            Self::GitIgnore => rust_i18n::t!("git_ignore").to_string(),
+            Self::GitChanges => rust_i18n::t!("git_open_changes").to_string(),
             Self::Cut => rust_i18n::t!("root_cut").to_string(),
             Self::Paste => rust_i18n::t!("root_paste").to_string(),
             #[cfg(any(windows, target_os = "linux"))]
@@ -302,6 +314,11 @@ impl AtlasCmd {
             Self::OpenTerminal => Some(AtlasIcon::Lightning),
             Self::Refresh => Some(AtlasIcon::ArrowClockwise),
             Self::SelectAll => Some(AtlasIcon::SelectionAll),
+            Self::GitStage => Some(AtlasIcon::Plus),
+            Self::GitUnstage => Some(AtlasIcon::Minus),
+            Self::GitDiscard => Some(AtlasIcon::ArrowCounterClockwise),
+            Self::GitIgnore => Some(AtlasIcon::Funnel),
+            Self::GitChanges => Some(AtlasIcon::Check),
         }
     }
 
@@ -335,6 +352,11 @@ impl AtlasCmd {
             Self::NewFolder => "files.create-folder",
             Self::NewFile => "files.create-file",
             Self::OpenTerminal => "files.open-terminal",
+            Self::GitStage => "git.stage",
+            Self::GitUnstage => "git.unstage",
+            Self::GitDiscard => "git.discard",
+            Self::GitIgnore => "git.ignore",
+            Self::GitChanges => "git.changes",
         }
     }
 
@@ -908,7 +930,8 @@ impl App {
                                     || f.id == SORT_GROUP
                                     || f.id == NEW_GROUP
                                     || f.id == PASTE_LINK_GROUP
-                                    || f.id == TAGS_GROUP;
+                                    || f.id == TAGS_GROUP
+                                    || f.id == GIT_GROUP;
                                 if special {
                                     reopen_flyouts.push((Some(f.id), None, f.anchor_y));
                                 } else if let Some(title) = submenu_title_by_id(&m.native, f.id) {
@@ -953,6 +976,7 @@ impl App {
                                     && sub != NEW_GROUP
                                     && sub != PASTE_LINK_GROUP
                                     && sub != TAGS_GROUP
+                                    && sub != GIT_GROUP
                                     && submenu_children_missing(&m.native, sub)
                                 {
                                     handle.send(
@@ -1016,6 +1040,43 @@ impl App {
     pub(crate) fn ctx_menu_focus(&self, cx: &Context<Self>) -> Option<FocusHandle> {
         let _ = cx;
         self.ctx_menu.as_ref().map(|menu| menu.focus.clone())
+    }
+
+    /// Git commands for the selection, or `None` outside a repository or with
+    /// the git tool off. Stage and unstage show when there is something on
+    /// that side, discard when there is either; anything not already ignored
+    /// can be ignored.
+    fn ctx_git_cmds(&self, paths: &[PathBuf]) -> Option<Vec<AtlasCmd>> {
+        let head = self.focused_git_head()?;
+        if paths.is_empty() || !paths.iter().all(|p| p.starts_with(&head.repo_root)) {
+            return None;
+        }
+        let status = self.focused_git_status(&head.repo_root);
+        let any = |side: fn(&GitStatusMap, &Path) -> bool| {
+            status
+                .as_ref()
+                .is_some_and(|map| paths.iter().any(|p| side(&**map, p.as_path())))
+        };
+        let can_stage = any(GitStatusMap::has_unstaged);
+        let can_unstage = any(GitStatusMap::has_staged);
+        let all_ignored = paths
+            .iter()
+            .all(|p| status.as_ref().and_then(|map| map.get(p)) == Some(GitFileStatus::Ignored));
+        let mut cmds = Vec::new();
+        if can_stage {
+            cmds.push(AtlasCmd::GitStage);
+        }
+        if can_unstage {
+            cmds.push(AtlasCmd::GitUnstage);
+        }
+        if can_stage || can_unstage {
+            cmds.push(AtlasCmd::GitDiscard);
+        }
+        if !all_ignored {
+            cmds.push(AtlasCmd::GitIgnore);
+        }
+        cmds.push(AtlasCmd::GitChanges);
+        Some(cmds)
     }
 
     /// Build this frame's logical rows from the current query + native tree.
@@ -1108,6 +1169,11 @@ impl App {
                 .iter()
                 .any(|p| atlas_core::vault::is_private_path(p));
         let show_paste_link_group = atlas_items.iter().any(|(cmd, _)| *cmd == AtlasCmd::Paste);
+        let git_cmds = if state.background || is_recycle_bin || drive_root {
+            None
+        } else {
+            self.ctx_git_cmds(&state.paths)
+        };
 
         let current_view = self
             .state
@@ -1176,6 +1242,18 @@ impl App {
                         depth: 0,
                         submenu: true,
                         expanded: active_root_flyout == Some(TAGS_GROUP),
+                        disabled: false,
+                        is_default: false,
+                    });
+                }
+                if *cmd == AtlasCmd::Properties && git_cmds.is_some() {
+                    rows.push(CtxRow::Native {
+                        id: GIT_GROUP,
+                        title: rust_i18n::t!("ctx_git").to_string(),
+                        icon: None,
+                        depth: 0,
+                        submenu: true,
+                        expanded: active_root_flyout == Some(GIT_GROUP),
                         disabled: false,
                         is_default: false,
                     });
@@ -1288,6 +1366,10 @@ impl App {
                 cand_titles.push(format!("{tags_label} {}", rust_i18n::t!("ctx_new_tag")));
                 cands.push(CtxRow::TagCreate { depth: 0 });
             }
+            for cmd in git_cmds.iter().flatten() {
+                cand_titles.push(format!("{} {}", rust_i18n::t!("ctx_git"), cmd.label()));
+                cands.push(CtxRow::Atlas { cmd: *cmd });
+            }
             if state.background {
                 for preset in VIEW_PRESETS {
                     cand_titles.push(format!("{} {}", rust_i18n::t!("ctx_view"), preset.label()));
@@ -1399,6 +1481,15 @@ impl App {
                 rows.push(CtxRow::Separator);
             }
             rows.push(CtxRow::TagCreate { depth: 1 });
+            return sanitize_separators(rows);
+        }
+        if group_id == GIT_GROUP {
+            for cmd in self.ctx_git_cmds(&state.paths).unwrap_or_default() {
+                if cmd == AtlasCmd::GitChanges {
+                    rows.push(CtxRow::Separator);
+                }
+                rows.push(CtxRow::Atlas { cmd });
+            }
             return sanitize_separators(rows);
         }
         if group_id == VIEW_GROUP {
@@ -1544,6 +1635,8 @@ impl App {
                         Some(MenuIcon::Theme(AtlasIcon::Clipboard))
                     } else if *id == TAGS_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Tag))
+                    } else if *id == GIT_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::GitBranch))
                     } else {
                         #[cfg(windows)]
                         if *id == NEW_GROUP {
@@ -1723,6 +1816,7 @@ impl App {
                     && id != NEW_GROUP
                     && id != PASTE_LINK_GROUP
                     && id != TAGS_GROUP
+                    && id != GIT_GROUP
                     && submenu_children_missing(&menu.native, id)
                 {
                     handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
@@ -2967,6 +3061,11 @@ impl App {
             AtlasCmd::Refresh => {
                 self.process_actions(vec![Action::Refresh(self.state.focused_tile)]);
             }
+            AtlasCmd::GitStage => self.process_actions(vec![Action::GitStage(menu_paths)]),
+            AtlasCmd::GitUnstage => self.process_actions(vec![Action::GitUnstage(menu_paths)]),
+            AtlasCmd::GitDiscard => self.process_actions(vec![Action::OpenGitDiscard(menu_paths)]),
+            AtlasCmd::GitIgnore => self.process_actions(vec![Action::GitIgnore(menu_paths)]),
+            AtlasCmd::GitChanges => self.process_actions(vec![Action::OpenGitChanges]),
         }
         cx.notify();
     }

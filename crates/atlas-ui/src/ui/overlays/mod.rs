@@ -119,6 +119,9 @@ impl App {
         if self.state.profile_ui.creating_tag {
             layers.push(self.render_create_tag(window, cx));
         }
+        if self.git_overlay.is_some() {
+            layers.push(self.render_git_overlay(window, cx));
+        }
         if self.state.batch_rename.is_some() {
             layers.push(self.render_batch_rename(window, cx));
         }
@@ -238,6 +241,8 @@ mod create_tag;
 mod ext_manager;
 mod ext_prompt;
 mod getting_started;
+pub(crate) mod git_actions;
+mod git_changes;
 mod guide;
 pub(crate) mod legal;
 mod properties;

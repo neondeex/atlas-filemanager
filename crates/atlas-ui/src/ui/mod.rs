@@ -36,6 +36,7 @@ pub mod drag_hover;
 pub mod edge_autoscroll;
 pub(crate) mod file_filter;
 pub mod file_icons;
+pub(crate) mod git_status;
 pub mod glass;
 pub mod icons;
 pub mod inspector;

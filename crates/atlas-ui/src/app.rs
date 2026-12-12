@@ -256,6 +256,9 @@ pub struct App {
     /// Panes whose column recalculation was deferred while split/close/sidebar
     /// animations are in flight. Flushed once animations settle.
     pub(crate) pending_column_reflow: HashSet<TileId>,
+    /// Panes with a `git status` running; `true` once another was asked for
+    /// meanwhile, so watcher bursts run one at a time plus one trailing re-run.
+    pub(crate) git_status_probes: HashMap<TileId, bool>,
     /// When a pane's fresh listing last appeared (tab create / navigation). Views
     /// stagger-animate item rows in only while within `ITEM_APPEAR_WINDOW` of this,
     /// so scrolling later never re-triggers the appear. Set alongside `appear_seq`.
@@ -343,6 +346,12 @@ pub struct App {
     pub(crate) getting_started_profile_input: Option<Entity<InputState>>,
     /// Native input backing create/rename tag.
     pub(crate) create_tag_input: Option<Entity<InputState>>,
+    /// Open git overlay (commit, discard, branches, clone), if any.
+    pub(crate) git_overlay: Option<crate::ui::overlays::git_actions::GitOverlay>,
+    /// Main text field of the git overlay: commit message, branch filter or clone URL.
+    pub(crate) git_overlay_input: Option<Entity<InputState>>,
+    /// Destination folder field of the clone overlay.
+    pub(crate) git_clone_dest_input: Option<Entity<InputState>>,
     pub(crate) renaming_profile_idx: Option<usize>,
     pub(crate) settings_input: Option<Entity<InputState>>,
     pub(crate) theme_editor: Option<crate::ui::theme_editor::ThemeEditor>,

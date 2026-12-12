@@ -3,6 +3,7 @@ pub mod default_file_manager;
 pub mod desktop_apps;
 pub mod dir_stats;
 pub mod folder_sizes;
+pub mod git;
 pub mod index;
 pub mod list;
 pub mod mounts;

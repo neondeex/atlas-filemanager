@@ -635,6 +635,14 @@ fn open_atlas_window(
                 app.theme_dirty = false;
                 app.apply_active_theme(window, cx);
             }
+            // Commits, pushes and checkouts made in another app only touch
+            // `.git`, which no watcher sees: re-read git state on activation.
+            cx.observe_window_activation(window, |app, window, _| {
+                if window.is_window_active() && app.state.settings.git_tools {
+                    app.refresh_all_git();
+                }
+            })
+            .detach();
         });
         #[cfg(feature = "conversion-lab")]
         crate::ui::converter::lab::install(&view, window, cx);

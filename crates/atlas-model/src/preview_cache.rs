@@ -212,6 +212,8 @@ pub struct PreviewState {
     pub result_paths: HashMap<TileId, PathBuf>,
     pub multi: HashMap<TileId, MultiPreviewState>,
     pub metadata: HashMap<TileId, (PathBuf, Vec<(String, String)>)>,
+    /// Git workspace tool: last commit and line changes of the previewed path.
+    pub git: HashMap<TileId, (PathBuf, crate::git::GitPathInfo)>,
 }
 
 impl PreviewState {
@@ -221,6 +223,7 @@ impl PreviewState {
         self.result_paths.remove(&tab);
         self.multi.remove(&tab);
         self.metadata.remove(&tab);
+        self.git.remove(&tab);
     }
 
     pub fn clear_all(&mut self) {
@@ -228,5 +231,6 @@ impl PreviewState {
         self.results.clear();
         self.multi.clear();
         self.metadata.clear();
+        self.git.clear();
     }
 }

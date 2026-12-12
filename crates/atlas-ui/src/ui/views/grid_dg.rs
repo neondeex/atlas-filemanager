@@ -677,6 +677,8 @@ impl Element for GridDgElement {
         let selected_at = feedback.update(cx, |state, _| {
             state.sample(&selection, std::time::Instant::now())
         });
+        let git_status = app_entity.read(cx).state.git_status(pane_id);
+        let dark = gpui_component::ActiveTheme::theme(cx).is_dark();
         let mut cells = Vec::with_capacity(raw_cells.len());
         for (raw, selected_at) in raw_cells.into_iter().zip(selected_at) {
             let item_icon_area_h = (raw.visual_h - GRID_LABEL_H * zoom_scale).max(0.0);
@@ -692,7 +694,12 @@ impl Element for GridDgElement {
             let name_color = if raw.selected && !raw.editing {
                 self.colors.accent_fg
             } else {
-                self.colors.fg
+                crate::ui::git_status::name_color(
+                    git_status.as_deref(),
+                    &raw.path,
+                    self.colors.fg,
+                    dark,
+                )
             };
             let line = shape_text_truncated(
                 &raw.name,

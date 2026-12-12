@@ -579,9 +579,11 @@ impl App {
         let sidebar_on = self.state.settings.show_sidebar;
         let inspector_on = self.state.settings.show_inspector;
         let hidden_on = self.state.settings.show_hidden;
+        let git_on = self.state.settings.git_tools;
         let sidebar_view = view.clone();
         let inspector_view = view.clone();
         let hidden_view = view.clone();
+        let git_view = view.clone();
         let sidebar = option_tile(
             "getting_started_show_sidebar",
             AtlasIcon::SidebarSimple,
@@ -620,6 +622,20 @@ impl App {
             move |cx| {
                 hidden_view.update(cx, |this, cx| {
                     this.process_actions([Action::ToggleHidden]);
+                    cx.notify();
+                });
+            },
+        );
+        let git = option_tile(
+            "getting_started_git_tools",
+            AtlasIcon::GitBranch,
+            git_on,
+            fg,
+            muted,
+            border,
+            move |cx| {
+                git_view.update(cx, |this, cx| {
+                    this.process_actions([Action::ToggleGitTools]);
                     cx.notify();
                 });
             },
@@ -666,7 +682,8 @@ impl App {
                             .gap_3()
                             .child(sidebar)
                             .child(inspector)
-                            .child(hidden),
+                            .child(hidden)
+                            .child(git),
                     ),
             );
 

@@ -1111,6 +1111,23 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             },
         },
         SettingDef {
+            id: "git-tools",
+            category: Category::Files,
+            icon: AtlasIcon::GitBranch,
+            title: "settings_git_tools",
+            desc: Some("sp_git_tools_desc"),
+            keywords: "git branch status repository repo version control vcs",
+            control: Control::Toggle {
+                get: |app| app.state.settings.git_tools,
+                set: |app, on| {
+                    if app.state.settings.git_tools != on {
+                        app.process_actions([Action::ToggleGitTools]);
+                    }
+                },
+                default: Some(|s| s.git_tools),
+            },
+        },
+        SettingDef {
             id: "single-click-folders",
             category: Category::Files,
             icon: AtlasIcon::CursorClick,

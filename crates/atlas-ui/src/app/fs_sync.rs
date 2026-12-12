@@ -89,6 +89,89 @@ impl App {
         });
     }
 
+    /// Re-probes every pane and an open Git window after the git tool is
+    /// switched on or off, or the window comes back to the front.
+    pub(crate) fn refresh_all_git(&mut self) {
+        if !self.state.settings.git_tools {
+            self.state.preview.git.clear();
+            // Its overlays go with it.
+            self.close_git_overlay();
+        }
+        let tabs: Vec<TileId> = self.state.tab_states.keys().copied().collect();
+        for tab in tabs {
+            self.spawn_git_probes(tab);
+            self.dirty_panes.insert(tab);
+        }
+        self.refresh_open_git_changes();
+    }
+
+    /// Non-directory locations (or the git tool being off) clear the branch chip
+    /// and status colors. The head is read right away; `git status` runs behind
+    /// it and never holds it up.
+    pub(crate) fn spawn_git_probes(&mut self, tab_id: TileId) {
+        let path = match self.tab_data_for(tab_id).map(|td| &td.location) {
+            Some(Location::Directory(path)) if self.state.settings.git_tools => path.clone(),
+            _ => {
+                if let Some(ts) = self.state.tab_states.get_mut(&tab_id) {
+                    ts.git_head = None;
+                    ts.git_status = None;
+                }
+                return;
+            }
+        };
+        let tx = self.tx.clone();
+        let head_path = path.clone();
+        self.rt.spawn_blocking(move || {
+            let head = atlas_core::fs::git::current_head(&head_path);
+            let _ = tx.send(BgResult::GitHead {
+                tab: tab_id,
+                path: head_path,
+                head,
+            });
+        });
+        self.spawn_git_status_probe(tab_id, path);
+    }
+
+    /// One `git status` per pane at a time: asks made meanwhile collapse into a
+    /// single re-run once it finishes.
+    fn spawn_git_status_probe(&mut self, tab_id: TileId, path: PathBuf) {
+        if let Some(rerun) = self.git_status_probes.get_mut(&tab_id) {
+            *rerun = true;
+            return;
+        }
+        self.git_status_probes.insert(tab_id, false);
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            // Always sent: it also releases the probe guard.
+            let status = atlas_core::fs::git::current_head(&path)
+                .and_then(|head| atlas_core::fs::git::status(&head.repo_root))
+                .map(std::sync::Arc::new);
+            let _ = tx.send(BgResult::GitStatus {
+                tab: tab_id,
+                path,
+                status,
+            });
+        });
+    }
+
+    /// Last commit and line changes for the inspector's Details. Re-run after
+    /// every pane `git status`, so saves and commits show up.
+    pub(crate) fn spawn_git_path_probe(&mut self, tab_id: TileId, path: PathBuf) {
+        if !self.state.settings.git_tools {
+            return;
+        }
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let git = atlas_core::fs::git::current_head(&path)
+                .and_then(|head| atlas_core::fs::git::path_info(&head.repo_root, &path));
+            let _ = tx.send(BgResult::GitPathInfo {
+                tab: tab_id,
+                path,
+                git,
+            });
+        });
+    }
+
     pub(crate) fn spawn_list_dir(
         &mut self,
         tab_id: TileId,

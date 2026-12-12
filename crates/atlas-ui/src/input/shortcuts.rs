@@ -744,6 +744,20 @@ impl App {
             "sys.palette" => Some(Action::OpenPalette),
             "sys.settings" => Some(Action::OpenSettings),
             "sys.guide" => Some(Action::OpenGuide(0)),
+            // Git shortcuts do nothing while the git tool is off.
+            _ if command_id.starts_with("git.") && !self.state.settings.git_tools => None,
+            "git.stage" => Some(Action::GitStage(self.selected_paths())),
+            "git.unstage" => Some(Action::GitUnstage(self.selected_paths())),
+            "git.discard" => Some(Action::OpenGitDiscard(self.selected_paths())),
+            "git.ignore" => Some(Action::GitIgnore(self.selected_paths())),
+            "git.changes" => Some(Action::OpenGitChanges),
+            "git.branch" => Some(Action::OpenGitBranches),
+            "git.fetch" => Some(Action::GitFetch),
+            "git.pull" => Some(Action::GitPull),
+            "git.push" => Some(Action::GitPush),
+            "git.clone" => Some(Action::OpenGitClone),
+            "git.open-root" => Some(Action::GitOpenRepoRoot),
+            "git.copy-remote" => Some(Action::GitCopyRemoteUrl),
             _ => None,
         }
     }

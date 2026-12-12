@@ -593,6 +593,9 @@ impl Element for ListDgElement {
             state.sample(&selection, std::time::Instant::now())
         });
 
+        let git_status = app_entity.read(cx).state.git_status(pane_id);
+        let dark = gpui_component::ActiveTheme::theme(cx).is_dark();
+
         // Fast UTF-8 binary search truncation text shaping using window
         let mut cells = Vec::with_capacity(raw_cells.len());
         for (raw, selected_at) in raw_cells.into_iter().zip(selected_at) {
@@ -602,7 +605,12 @@ impl Element for ListDgElement {
             let name_color = if raw.selected && !raw.editing {
                 self.colors.accent_fg
             } else {
-                self.colors.fg
+                crate::ui::git_status::name_color(
+                    git_status.as_deref(),
+                    &raw.path,
+                    self.colors.fg,
+                    dark,
+                )
             };
             let line = shape_text_truncated(
                 &raw.name,

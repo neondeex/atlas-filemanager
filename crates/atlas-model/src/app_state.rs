@@ -42,6 +42,49 @@ pub enum BgResult {
         request: crate::preview_cache::PreviewRequest,
         generation: u64,
     },
+    GitHead {
+        tab: TabId,
+        path: PathBuf,
+        head: Option<crate::git::GitHead>,
+    },
+    GitStatus {
+        tab: TabId,
+        path: PathBuf,
+        status: Option<std::sync::Arc<crate::git::GitStatusMap>>,
+    },
+    /// Last commit and line changes for the previewed path.
+    GitPathInfo {
+        tab: TabId,
+        path: PathBuf,
+        git: Option<crate::git::GitPathInfo>,
+    },
+    /// Branches for the branch picker of the repository at `repo_root`.
+    GitBranches {
+        repo_root: PathBuf,
+        branches: Option<Vec<crate::git::GitBranch>>,
+    },
+    /// Branch, upstream and staged and unstaged changes for the Git window.
+    GitChanges {
+        repo_root: PathBuf,
+        worktree: Option<crate::git::GitWorktree>,
+    },
+    /// Diff of one file for the Git window.
+    GitDiff {
+        repo_root: PathBuf,
+        path: PathBuf,
+        staged: bool,
+        diff: Option<String>,
+    },
+    /// A git write finished. `op` is its row in the transfers bar, if it had
+    /// one; `commit` is set for `git commit`, whose result alone ends the
+    /// Commit button's wait. The error is git's own message, empty when
+    /// cancelled.
+    GitActionDone {
+        repo_root: PathBuf,
+        op: Option<u64>,
+        commit: bool,
+        result: Result<crate::git::GitWrite, String>,
+    },
     DirListTiming {
         tab: crate::pane::TabId,
         op_id: u64,
@@ -412,6 +455,12 @@ impl AppState {
                 .any(|c| self.container_contains_pane(*c, pane_id)),
             _ => false,
         }
+    }
+
+    pub fn git_status(&self, pane_id: TileId) -> Option<std::sync::Arc<crate::git::GitStatusMap>> {
+        self.tab_states
+            .get(&pane_id)
+            .and_then(|ts| ts.git_status.clone())
     }
 
     pub fn new(settings: Settings) -> (Self, crate::pane::PaneId) {

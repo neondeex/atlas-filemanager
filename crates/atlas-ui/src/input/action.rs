@@ -180,6 +180,35 @@ pub enum Action {
     },
     ToggleHidden,
     ToggleVimMode,
+    ToggleGitTools,
+    // ── Git actions (writes run git on the blocking pool) ──
+    GitStage(Vec<PathBuf>),
+    GitUnstage(Vec<PathBuf>),
+    GitIgnore(Vec<PathBuf>),
+    /// Ask before discarding: opens the confirmation overlay.
+    OpenGitDiscard(Vec<PathBuf>),
+    GitDiscard(Vec<PathBuf>),
+    /// The Git window: unstaged and staged changes, diff, commit message.
+    OpenGitChanges,
+    GitCommit {
+        message: String,
+        amend: bool,
+    },
+    OpenGitBranches,
+    GitSwitchBranch(atlas_model::git::GitBranch),
+    /// Create a branch at HEAD and switch to it.
+    GitCreateBranch(String),
+    GitFetch,
+    GitPull,
+    GitPush,
+    OpenGitClone,
+    GitClone {
+        url: String,
+        dest: PathBuf,
+    },
+    GitOpenRepoRoot,
+    GitCopyRemoteUrl,
+    CloseGitOverlay,
     SetViewMode(ViewMode),
     /// Switch the active profile's theme by registered theme name.
     SetTheme(String),

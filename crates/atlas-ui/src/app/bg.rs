@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_lines)] // reason: cohesive startup/drain kept whole
 
 use atlas_model::layout_tree::{Tile, TileId};
+use atlas_model::location::Location;
 use atlas_model::overlay::{Toast, ToastKind};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -966,6 +967,91 @@ impl App {
                         info.notify_panes.push(tab);
                     }
                 }
+                BgResult::GitHead { tab, path, head } => {
+                    // Probes still in flight when the git tool was switched off are dropped.
+                    let still_here = self.state.settings.git_tools
+                        && self.tab_data_for(tab).is_some_and(
+                            |td| matches!(&td.location, Location::Directory(p) if *p == path),
+                        );
+                    if still_here {
+                        if let Some(state) = self.state.tab_states.get_mut(&tab) {
+                            if state.git_head != head {
+                                state.git_head = head;
+                                info.notify_panes.push(tab);
+                            }
+                        }
+                    }
+                }
+                BgResult::GitStatus { tab, path, status } => {
+                    // Probes still in flight when the git tool was switched off are dropped.
+                    let still_here = self.state.settings.git_tools
+                        && self.tab_data_for(tab).is_some_and(
+                            |td| matches!(&td.location, Location::Directory(p) if *p == path),
+                        );
+                    if still_here {
+                        let repo_root = status.as_ref().map(|s| s.repo_root.clone());
+                        if let Some(state) = self.state.tab_states.get_mut(&tab) {
+                            if state.git_status != status {
+                                state.git_status = status;
+                                info.notify_panes.push(tab);
+                            }
+                        }
+                        // Line counts can move without the file's status changing.
+                        if let Some(previewed) = self.state.preview.paths.get(&tab).cloned() {
+                            self.spawn_git_path_probe(tab, previewed);
+                        }
+                        // Saves show in an open Git window on that repository too.
+                        if let Some(repo_root) = repo_root {
+                            self.refresh_git_changes(&repo_root);
+                        }
+                    }
+                    if self.git_status_probes.remove(&tab) == Some(true) {
+                        self.spawn_git_probes(tab);
+                    }
+                }
+                BgResult::GitBranches {
+                    repo_root,
+                    branches,
+                } => self.git_branches_loaded(&repo_root, branches),
+                BgResult::GitChanges {
+                    repo_root,
+                    worktree,
+                } => self.git_changes_loaded(&repo_root, worktree),
+                BgResult::GitDiff {
+                    repo_root,
+                    path,
+                    staged,
+                    diff,
+                } => self.git_diff_loaded(&repo_root, &path, staged, diff),
+                BgResult::GitActionDone {
+                    repo_root,
+                    op,
+                    commit,
+                    result,
+                } => {
+                    self.git_action_done(repo_root, op, commit, result);
+                    info.notify_all = true;
+                }
+                BgResult::GitPathInfo { tab, path, git } => {
+                    // Dropped once the selection moved on or the git tool was switched off.
+                    if !self.state.settings.git_tools
+                        || self.state.preview.paths.get(&tab) != Some(&path)
+                    {
+                        continue;
+                    }
+                    let git = git.map(|git| (path, git));
+                    if self.state.preview.git.get(&tab) != git.as_ref() {
+                        match git {
+                            Some(git) => {
+                                self.state.preview.git.insert(tab, git);
+                            }
+                            None => {
+                                self.state.preview.git.remove(&tab);
+                            }
+                        }
+                        info.notify_panes.push(tab);
+                    }
+                }
                 BgResult::DirListTiming {
                     tab,
                     op_id,
@@ -1108,6 +1194,8 @@ impl App {
                             }
                         }
                     }
+                    // Re-probed on every listing so a checkout shows on refresh.
+                    self.spawn_git_probes(tab);
                     // Borrow of tab_states released — safe to request icons.
                     if self.state.tab_states.get(&tab).is_some_and(|ts| {
                         op_id == ts.last_nav_op_id
@@ -1224,6 +1312,7 @@ impl App {
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id {
                             ts.load_state = LoadState::Error(error);
+                            self.spawn_git_probes(tab);
                         }
                     }
                     info.notify_panes.push(tab);
@@ -1339,6 +1428,8 @@ impl App {
                             {
                                 self.request_folder_sizes(id, op_id);
                             }
+                            // Saves and new files recolor without a manual refresh.
+                            self.spawn_git_probes(id);
                         }
                         info.notify_panes.push(id);
                     }
@@ -1881,6 +1972,7 @@ impl App {
                             self.file_filter_projections.remove(&tab);
                             ts.set_entries(entries.into());
                             ts.load_state = LoadState::Loaded;
+                            self.spawn_git_probes(tab);
                         }
                     }
                     info.notify_panes.push(tab);
@@ -1889,6 +1981,7 @@ impl App {
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id {
                             ts.load_state = LoadState::Error(error);
+                            self.spawn_git_probes(tab);
                         }
                     }
                     info.notify_panes.push(tab);
