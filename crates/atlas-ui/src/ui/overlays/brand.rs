@@ -202,6 +202,44 @@ pub(crate) fn ghost(id: &'static str, label: String) -> gpui::Stateful<Div> {
         .child(label)
 }
 
+/// Soft radial light centred on (`x`, `y`), `w`×`h` across, `color.a` at its core.
+///
+/// Built from concentric translucent ellipses that thin out towards the rim,
+/// then lightly blurred to melt the steps. A single heavily blurred disc would
+/// look the same but its blur is composited inside a box only ~3 radii wide,
+/// whose edge shows as a hard line around large glows.
+pub(crate) fn glow(x: f32, y: f32, w: f32, h: f32, color: Hsla) -> AnyElement {
+    const LAYERS: usize = 22;
+    // Per-layer alpha so that all layers stacked reach the requested core alpha.
+    let peak: f32 = color.alpha.clamp(0., 0.99);
+    let alpha = 1. - (1. - peak).powf(1. / LAYERS as f32);
+    let layer = color.opacity(if peak > 0. { alpha / peak } else { 0. });
+    let rings = (0..LAYERS).fold(div().absolute().inset_0(), |d, i| {
+        // Denser towards the centre: a bright core and a long faint tail.
+        let f = ((LAYERS - i) as f32 / LAYERS as f32).powf(1.7);
+        d.child(
+            div()
+                .absolute()
+                .left(px(w * (1. - f) / 2.))
+                .top(px(h * (1. - f) / 2.))
+                .w(px(w * f))
+                .h(px(h * f))
+                .rounded_full()
+                .bg(layer),
+        )
+    });
+    div()
+        .absolute()
+        .left(px(x - w / 2.))
+        .top(px(y - h / 2.))
+        .w(px(w))
+        .h(px(h))
+        .child(rings)
+        // About one ring spacing near the rim, where the steps are widest.
+        .blur(px((w.min(h) / LAYERS as f32 * 1.4).max(6.)))
+        .into_any_element()
+}
+
 /// Small mono label (eyebrows, numerals, counters).
 pub(crate) fn mono(text: String, color: Hsla) -> Div {
     div()

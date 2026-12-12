@@ -341,7 +341,9 @@ impl App {
                     self.getting_started_profile_input = None;
                     self.state.overlay.show_getting_started = true;
                     self.state.overlay.getting_started_step = 0;
-                    self.state.overlay.getting_started_loading_since = None;
+                    self.state.overlay.getting_started_from_step = 0;
+                    self.state.overlay.getting_started_step_since = Some(Instant::now());
+                    self.state.overlay.getting_started_exit_since = None;
                 }
                 Action::OpenGuide(topic) => {
                     self.state.overlay.guide_topic = topic;
@@ -356,6 +358,7 @@ impl App {
                         topic,
                         step: 0,
                         base: u64::MAX,
+                        since: Instant::now(),
                     });
                 }
                 Action::StopGuideCoach => {
@@ -371,15 +374,15 @@ impl App {
                 Action::SetGuideTopic(topic) => {
                     self.state.overlay.guide_topic = topic;
                 }
-                Action::StartGettingStarted => {
-                    self.state.overlay.getting_started_loading_since = Some(Instant::now());
+                Action::FinishGettingStarted => {
+                    if self.state.settings.disable_animations {
+                        self.close_getting_started();
+                    } else if self.state.overlay.getting_started_exit_since.is_none() {
+                        self.mark_getting_started_seen();
+                        self.state.overlay.getting_started_exit_since = Some(Instant::now());
+                    }
                 }
-                Action::CloseGettingStarted => {
-                    self.mark_getting_started_seen();
-                    self.state.overlay.show_getting_started = false;
-                    self.state.overlay.getting_started_loading_since = None;
-                    self.getting_started_profile_input = None;
-                }
+                Action::CloseGettingStarted => self.close_getting_started(),
                 Action::SaveSession => {
                     self.save();
                 }

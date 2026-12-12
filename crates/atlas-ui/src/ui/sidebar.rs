@@ -1707,15 +1707,22 @@ impl Render for SidebarPanel {
             {
                 continue;
             }
-            col = col.child(section_header(
-                idx,
-                section_count,
-                &section,
-                &app,
-                muted,
-                hover,
-                cx,
-            ));
+            // Sections the guide coach can spotlight publish their bounds.
+            let anchor = match section.kind {
+                SectionKind::Drives => Some((crate::ui::overlays::ANCHOR_DRIVES, "drives:body")),
+                SectionKind::Tags => Some((crate::ui::overlays::ANCHOR_TAGS, "tags:body")),
+                SectionKind::Cloud => Some((crate::ui::overlays::ANCHOR_CLOUD, "cloud:body")),
+                _ => None,
+            };
+            let header = section_header(idx, section_count, &section, &app, muted, hover, cx);
+            col = col.child(match anchor {
+                Some((id, _)) => div()
+                    .w_full()
+                    .on_prepaint_child(crate::ui::overlays::guide_anchor(id, &app))
+                    .child(header)
+                    .into_any_element(),
+                None => header.into_any_element(),
+            });
             {
                 let body = render_section_body(
                     div().w_full().flex().flex_col().gap_1(),
@@ -1726,6 +1733,14 @@ impl Render for SidebarPanel {
                     current_location.as_ref(),
                     cx,
                 );
+                let body = match anchor {
+                    Some((_, id)) => div()
+                        .w_full()
+                        .on_prepaint_child(crate::ui::overlays::guide_anchor(id, &app))
+                        .child(body)
+                        .into_any_element(),
+                    None => body.into_any_element(),
+                };
                 col = col.child(crate::ui::reveal::DisclosureBody::new(
                     SharedString::from(format!(
                         "sidebar-disclosure-{}-{:?}",

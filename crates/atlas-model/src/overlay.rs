@@ -101,6 +101,8 @@ pub struct GuideCoach {
     pub step: usize,
     /// Fingerprint of the state the current step watches (`u64::MAX` = capture on next frame).
     pub base: u64,
+    /// When the current step began; drives its entrance and spotlight.
+    pub since: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -115,8 +117,12 @@ pub struct OverlayState {
     /// Interactive coach: the guide topic being practised and its current step.
     pub guide_coach: Option<GuideCoach>,
     pub getting_started_step: usize,
-    pub getting_started_loading_since: Option<std::time::Instant>,
-    pub getting_started_welcome_since: Option<std::time::Instant>,
+    /// When the current setup chapter opened; drives its entrance choreography.
+    pub getting_started_step_since: Option<std::time::Instant>,
+    /// Chapter the setup came from, so the ambient light travels between them.
+    pub getting_started_from_step: usize,
+    /// Set while the setup dissolves into the app.
+    pub getting_started_exit_since: Option<std::time::Instant>,
     pub goto_state: FuzzyOverlayState,
     pub palette_state: FuzzyOverlayState,
     pub show_ext_palette: bool,

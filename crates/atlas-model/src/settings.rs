@@ -159,6 +159,8 @@ pub struct Settings {
     pub grid_spacing: f32,
     /// True after the first-run setup has been dismissed or completed.
     pub getting_started_seen: bool,
+    /// Guide topics (by id) the user has practised to the end with the coach.
+    pub guide_done: Vec<String>,
     pub vim_mode: bool,
     pub icon_style: IconStyle,
     /// On Windows, keep using the active icon theme for ordinary files while
@@ -328,6 +330,7 @@ impl Default for Settings {
             accent_override: None,
             grid_spacing: default_grid_spacing(),
             getting_started_seen: false,
+            guide_done: Vec::new(),
             vim_mode: false,
             ring: RingPrefs::default(),
         }
