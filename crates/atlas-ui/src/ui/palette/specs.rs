@@ -2832,7 +2832,7 @@ impl App {
                 "files.compress",
                 rust_i18n::t!("cmd_files_compress_title"),
                 rust_i18n::t!("cmd_files_compress_desc"),
-                AtlasIcon::File,
+                AtlasIcon::FileZip,
                 Action::CompressToZip(selected_paths.clone()),
             ));
             if selected_paths

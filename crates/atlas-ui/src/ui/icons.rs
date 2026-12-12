@@ -112,6 +112,7 @@ pub(crate) enum AtlasIcon {
     ArrowsVertical,
     Translate,
     FolderOpen,
+    FileZip,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -151,6 +152,7 @@ impl AtlasIcon {
                 | Self::ArrowsVertical
                 | Self::Translate
                 | Self::FolderOpen
+                | Self::FileZip
         )
     }
 
@@ -238,6 +240,7 @@ impl AtlasIcon {
             Self::ArrowsVertical => "icons/ph/arrows-vertical.svg",
             Self::Translate => "icons/ph/translate.svg",
             Self::FolderOpen => "icons/ph/folder-open.svg",
+            Self::FileZip => "icons/ph/file-zip.svg",
         }
     }
 
@@ -426,7 +429,8 @@ pub(crate) fn windows_icon_glyph(kind: AtlasIcon) -> &'static str {
         | AtlasIcon::Leaf
         | AtlasIcon::ArrowsVertical
         | AtlasIcon::Translate
-        | AtlasIcon::FolderOpen => "",
+        | AtlasIcon::FolderOpen
+        | AtlasIcon::FileZip => "",
     }
 }
 

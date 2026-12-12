@@ -16,14 +16,21 @@ Write user-facing release notes here. Release headings use
 - **Sort by** in the right-click menu of every view (Details, Grid, List, Columns): Name, Date modified, Size or Type, ascending or descending. Settings → Files → **Default sort** sets the order for folders that don't have one saved yet.
 - Each place in the sidebar (Desktop, Recycle Bin, …) can be shown or hidden on its own: right-click the Places header → Show.
 - With the sidebar collapsed, resting the pointer on it opens the full sidebar over the view, Dropzone included; dragging files onto it opens it too.
+- **Compress to zip** in the right-click menu of files and folders, on every platform (on Linux there was no way to compress from the menu before). It creates `<name>.zip` next to the selection, with progress and cancel.
+- **Extract Here**, **Extract to "<archive>/"** and **Extract to…** in the right-click menu and the command palette for ZIP, TAR (gz, bz2, xz), 7Z and RAR, with progress, cancel and protection against malicious archives.
+- Windows: a portable ZIP build. Unzip it anywhere and Atlas keeps its settings in a `data` folder next to `atlas.exe`.
 
 ### Changed
 
 - Sidebar icons use the Phosphor duotone style everywhere, including Windows themes, and the drop zone icon is larger. Folders, documents and the Recycle Bin now fill their whole shape like the other icons.
 - Atlas Ember is the default theme for new profiles. Existing profiles keep their theme.
+- Hidden files and folders are slightly dimmed in every view.
+- Ctrl+W on the last tab closes the window.
+- Linux: the native package is now named `atlas-filemanager` (the command is still `atlas`). Existing installs of the old `atlas` package upgrade to it.
 
 ### Fixed
 
+- Symbolic links to folders are listed and sorted as folders (with a small link badge) and open inside Atlas instead of the system's default file manager.
 - Columns view: dragging files no longer closes the columns to the right of the one you started from, so you can choose where to drop.
 - Columns view: a horizontal scrollbar keeps the first columns reachable when many are open.
 - Columns view: the hover tooltip follows the file under the pointer instead of keeping the first one.

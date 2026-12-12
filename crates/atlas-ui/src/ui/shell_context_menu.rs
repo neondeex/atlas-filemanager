@@ -222,6 +222,7 @@ enum AtlasCmd {
     ExtractToFolder,
     ExtractTo,
     Convert,
+    Compress,
     Open,
     Rename,
     Copy,
@@ -255,6 +256,7 @@ impl AtlasCmd {
             Self::ExtractToFolder => rust_i18n::t!("ctx_extract_to_folders").to_string(),
             Self::ExtractTo => rust_i18n::t!("ctx_extract_to").to_string(),
             Self::Convert => rust_i18n::t!("convert_title").to_string(),
+            Self::Compress => rust_i18n::t!("cmd_files_compress_title").to_string(),
             Self::Open => rust_i18n::t!("root_open").to_string(),
             Self::Rename => rust_i18n::t!("root_rename").to_string(),
             Self::Copy => rust_i18n::t!("root_copy").to_string(),
@@ -285,6 +287,7 @@ impl AtlasCmd {
             Self::ExtractHere => Some(AtlasIcon::TrayArrowDown),
             Self::ExtractToFolder | Self::ExtractTo => Some(AtlasIcon::FolderOpen),
             Self::Convert => Some(AtlasIcon::ArrowClockwise),
+            Self::Compress => Some(AtlasIcon::FileZip),
             Self::Open => Some(AtlasIcon::Eye),
             Self::Rename => Some(AtlasIcon::PencilSimple),
             Self::Copy => Some(AtlasIcon::Copy),
@@ -318,6 +321,7 @@ impl AtlasCmd {
             Self::ExtractToFolder => "files.extract-to-folder",
             Self::ExtractTo => "files.extract-to",
             Self::Convert => "files.convert",
+            Self::Compress => "files.compress",
             Self::Open => "selection.open",
             Self::Rename => "files.rename",
             Self::Copy => "files.copy",
@@ -439,6 +443,7 @@ impl ViewPreset {
 const ATLAS_ITEMS: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::Open, false),
     (AtlasCmd::Convert, false),
+    (AtlasCmd::Compress, false),
     (AtlasCmd::Rename, true),
     (AtlasCmd::Copy, false),
     (AtlasCmd::Cut, false),
@@ -1071,6 +1076,9 @@ impl App {
                 .state
                 .active_tab_data()
                 .is_some_and(|t| t.location.is_archive());
+            if in_archive {
+                atlas_items.retain(|(cmd, _)| !matches!(cmd, AtlasCmd::Compress));
+            }
             if state
                 .paths
                 .iter()
@@ -2837,6 +2845,11 @@ impl App {
                     }
                 } else {
                     self.toast_error(rust_i18n::t!("convert_local_only").into_owned());
+                }
+            }
+            AtlasCmd::Compress => {
+                if !menu_paths.is_empty() {
+                    self.process_actions(vec![Action::CompressToZip(menu_paths)]);
                 }
             }
             AtlasCmd::Open => match menu_paths.as_slice() {
