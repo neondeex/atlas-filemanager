@@ -5,19 +5,30 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-10
+## [0.3.0] - 2026-12-11
 
 ### Added
 
 - Dropbox can be added as a cloud remote (browser sign-in, like Google Drive and OneDrive).
 - The Win+E / default file manager entry in the Atlas menu is now a switch, like in the settings palette.
+- A new first-run setup: a full-window stage that names your space, picks a theme with a live preview, chooses how files look and ends on a membership pass. Every choice applies live and everything works from the keyboard.
+- The feature guide draws shortcuts as keys, spotlights the real controls, and remembers the topics you've finished.
+- **Sort by** in the right-click menu of every view (Details, Grid, List, Columns): Name, Date modified, Size or Type, ascending or descending. Settings → Files → **Default sort** sets the order for folders that don't have one saved yet.
+- Each place in the sidebar (Desktop, Recycle Bin, …) can be shown or hidden on its own: right-click the Places header → Show.
+- With the sidebar collapsed, resting the pointer on it opens the full sidebar over the view, Dropzone included; dragging files onto it opens it too.
 
 ### Changed
 
-- Sidebar icons use the Phosphor duotone style everywhere, including Windows themes, and the drop zone icon is larger.
+- Sidebar icons use the Phosphor duotone style everywhere, including Windows themes, and the drop zone icon is larger. Folders, documents and the Recycle Bin now fill their whole shape like the other icons.
+- Atlas Ember is the default theme for new profiles. Existing profiles keep their theme.
 
 ### Fixed
 
+- Columns view: dragging files no longer closes the columns to the right of the one you started from, so you can choose where to drop.
+- Columns view: a horizontal scrollbar keeps the first columns reachable when many are open.
+- Columns view: the hover tooltip follows the file under the pointer instead of keeping the first one.
+- Dragging files out of 7-Zip or WinRAR into Atlas works: the extracted files are kept while the drop finishes instead of vanishing with the archiver's temporary folder.
+- Linux: the published installer installs Atlas from its own repository, also for releases whose packages are still named `atlas`, and never the distribution's ATLAS math library.
 - Linux: the native repositories are now registered as `atlas-filemanager` (not `atlas`) so they are never confused with the distribution's ATLAS math library; the installer removes the old `atlas` repository entries and installs the `atlas-filemanager` package.
 - Context menu: navigating flyout submenus (e.g. Tags) with the arrow keys now keeps the selected row scrolled into view, including wrap-around navigation, using the same scroll-to-selection behavior as the root list while preserving selection and flyout behavior.
 - Network discovery: mDNS services are now listed under the address their SRV target advertises, never the responding proxy's address; services without an address record are left unresolved instead of showing the wrong machine.
