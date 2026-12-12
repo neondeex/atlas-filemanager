@@ -41,11 +41,14 @@ contents:
     dst: /usr/share/doc/atlas/THIRD-PARTY-NOTICES.txt
   - src: ${ATLAS_PACKAGE_DATA}/SOURCE-CODE.txt
     dst: /usr/share/doc/atlas/SOURCE-CODE.txt
+# nfpm reads `breaks` from the format section, not from overrides.deb:
+# there it fails with "field breaks not found in type nfpm.Overridables".
+deb:
+  breaks:
+    - "atlas (<< 1.0)"
 overrides:
   deb:
     replaces:
-      - "atlas (<< 1.0)"
-    breaks:
       - "atlas (<< 1.0)"
     depends:
       - libc6 (>= 2.35)
