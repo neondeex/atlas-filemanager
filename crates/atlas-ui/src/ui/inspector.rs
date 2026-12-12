@@ -15,6 +15,10 @@
 //! already repaints when background results land, so the gpui variants drop `ctx`
 //! entirely (`sync_active_preview_gpui` / `load_preview_gpui` / `load_multi_preview_gpui`).
 
+// Per-type preview modules share this module's imports and helpers via `use super::*`.
+// Listing them per file would just mirror the imports here.
+#![allow(clippy::wildcard_imports)]
+
 use crate::app::App;
 use crate::input::action::Action;
 use crate::ui::drag::FileDragSource as _;
@@ -44,6 +48,18 @@ use gpui_component::{h_flex, v_flex, ActiveTheme, Sizable as _};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+// Per-type preview renderers
+mod audio;
+mod dir;
+mod document;
+mod image;
+mod markdown;
+mod multi;
+mod presentation;
+mod table;
+mod text;
+use dir::dir_media_paths;
 
 /// Retained host for the preview body. The root still owns the panel shell and
 /// resize/close animation, while this entity only re-renders when the focused
@@ -140,7 +156,9 @@ fn preview_fingerprint(app: &App) -> u64 {
         .hash(&mut hasher);
     app.preview_visible_for_focused().hash(&mut hasher);
     if app.preview_visible_for_focused() {
-        app.state.active_preview_request().hash(&mut hasher);
+        app.state
+            .active_preview_request(&atlas_core::fs::preview::registry())
+            .hash(&mut hasher);
     }
 
     if let Some(tab_data) = app.state.active_tab_data() {
@@ -187,9 +205,6 @@ fn preview_fingerprint(app: &App) -> u64 {
         view.pan_y.to_bits().hash(&mut hasher);
         view.expanded.hash(&mut hasher);
         view.details_open.hash(&mut hasher);
-        view.stack_index.hash(&mut hasher);
-        view.stack_drag.map(f32::to_bits).hash(&mut hasher);
-        view.stack_dx.to_bits().hash(&mut hasher);
         view.viewport
             .map(|bounds| {
                 (
@@ -345,63 +360,6 @@ impl App {
     }
 }
 
-fn preview_source_name(path: &Path) -> PathBuf {
-    #[cfg(feature = "provider-host")]
-    if path.to_string_lossy().starts_with("remote-preview:") {
-        return atlas_model::remote_path::file_name(&path.to_string_lossy()).into();
-    }
-    path.to_path_buf()
-}
-
-fn preview_language_for_path(path: &Path) -> &'static str {
-    let display_path = preview_source_name(path);
-    let path = display_path.as_path();
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| {
-            path.file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-        });
-    match ext.as_str() {
-        "rs" => "rust",
-        "js" | "jsx" | "mjs" | "cjs" => "javascript",
-        "ts" | "tsx" | "mts" | "cts" => "typescript",
-        "py" | "pyw" => "python",
-        "go" => "go",
-        "java" => "java",
-        "c" | "h" => "c",
-        "cc" | "cpp" | "cxx" | "hpp" => "cpp",
-        "cs" | "csx" => "c_sharp",
-        "rb" | "rake" => "ruby",
-        "php" => "php",
-        "swift" => "swift",
-        "kt" | "kts" => "kotlin",
-        "sh" | "bash" | "zsh" => "bash",
-        "ps1" => "powershell",
-        "html" | "htm" | "xhtml" => "html",
-        "css" | "scss" | "sass" | "less" => "css",
-        "json" | "jsonc" | "json5" => "json",
-        "toml" => "toml",
-        "yaml" | "yml" => "yaml",
-        "xml" | "svg" => "xml",
-        "md" | "markdown" | "mdx" => "markdown",
-        "sql" => "sql",
-        "zig" => "zig",
-        "lua" => "lua",
-        "dart" => "dart",
-        "vue" => "vue",
-        "svelte" => "svelte",
-        "astro" => "astro",
-        "dockerfile" | "containerfile" => "dockerfile",
-        "makefile" => "makefile",
-        _ => "text",
-    }
-}
-
 /// Upload tightly-packed RGBA8 (`width*height*4`) to a gpui `RenderImage`. gpui's
 /// renderer expects BGRA, so we swap R/B per pixel (same as gpui's own decoder).
 pub fn rgba_to_render_image(rgba: &[u8], width: usize, height: usize) -> Option<Arc<RenderImage>> {
@@ -412,88 +370,12 @@ pub fn rgba_to_render_image(rgba: &[u8], width: usize, height: usize) -> Option<
     for pixel in buf.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, buf)?;
-    let frame = image::Frame::new(image);
+    let image = ::image::RgbaImage::from_raw(width as u32, height as u32, buf)?;
+    let frame = ::image::Frame::new(image);
     Some(Arc::new(RenderImage::new(vec![frame])))
 }
 
 impl App {
-    // ── Code editor lifecycle ────────────────────────────────────────────────
-
-    /// Ensure `self.preview_editor` exists and matches `path`/`lang`. If the path or
-    /// language changed (new file selected), the old editor is dropped and a fresh
-    /// `InputState` is created. Returns `true` when the editor is ready.
-    fn ensure_preview_editor(
-        &mut self,
-        path: PathBuf,
-        text: &str,
-        lang: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let same = self.preview_editor.as_ref().is_some_and(|e| e.path == path);
-        if same {
-            return true;
-        }
-        let display_path = preview_source_name(&path);
-        let ext = display_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                path.file_name()
-                    .and_then(|f| f.to_str())
-                    .unwrap_or("")
-                    .to_string()
-            });
-        let show_ln = self
-            .state
-            .profiles
-            .active()
-            .scoped::<atlas_model::profiles::PreviewFeature>()
-            .show_line_numbers;
-        // New file — build a fresh code editor with syntax highlighting.
-        let state_entity = crate::ui::text_input::code_editor(
-            window,
-            cx,
-            gpui::SharedString::from(lang.to_string()),
-            text,
-            show_ln,
-        );
-        let syntax_provider = std::rc::Rc::new(
-            crate::ui::syntax_provider::AtlasSyntaxTokensProvider::new(&ext),
-        );
-        state_entity.update(cx, |state, _cx| {
-            state.lsp.semantic_tokens_provider = Some(syntax_provider);
-        });
-        let text_str = text.to_string();
-        let sub = cx.subscribe_in(
-            &state_entity,
-            window,
-            |this, st, ev: &InputEvent, _w, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let new_text = st.read(cx).value().to_string();
-                    if let Some(editor) = &mut this.preview_editor {
-                        editor.cached_text = new_text;
-                        editor.dirty = true;
-                    }
-                    cx.notify();
-                }
-            },
-        );
-        self.preview_editor = Some(crate::app::PreviewEditor {
-            state: state_entity,
-            path,
-            cached_text: text_str,
-            dirty: false,
-            editing: true,
-            line_numbers: show_ln,
-            ln_needs_sync: false,
-            _sub: sub,
-        });
-        true
-    }
-
     // ── Preview loading (gpui variants, no egui ctx) ─────────────────────────
 
     /// gpui replacement for `sync_active_preview(ctx)`: decides what (if anything)
@@ -505,7 +387,9 @@ impl App {
             self.cancel_pending_preview();
             return;
         }
-        let request = self.state.active_preview_request();
+        let request = self
+            .state
+            .active_preview_request(&atlas_core::fs::preview::registry());
         let Some(request) = request else {
             self.cancel_pending_preview();
             self.state.clear_preview(tab);
@@ -547,7 +431,11 @@ impl App {
         }
         if self.state.focused_tile != tab
             || !self.preview_visible_for_focused()
-            || self.state.active_preview_request().as_ref() != Some(&request)
+            || self
+                .state
+                .active_preview_request(&atlas_core::fs::preview::registry())
+                .as_ref()
+                != Some(&request)
         {
             self.cancel_pending_preview();
             return;
@@ -611,17 +499,14 @@ impl App {
         self.rt.spawn(async move {
             atlas_core::fs::preview::metadata::load(tab, metadata_path, metadata_tx).await;
         });
-        let previewer = path
+        // A preview extension whose tools are missing: say so, installing them when a
+        // tool provider can (`ExtToolInstalled` retries the preview).
+        let missing_tools = path
             .extension()
             .and_then(|e| e.to_str())
-            .and_then(|ext| self.ext_registry.previewer_for(ext));
-        if let Some(cmd) = previewer {
-            atlas_core::ext::runner::run_preview(&self.rt, tx, cmd, tab, path);
-        } else if let Some((extension, missing)) = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .and_then(|ext| self.ext_registry.missing_preview_tools_for(ext))
-        {
+            .filter(|ext| self.ext_registry.previewer_for(ext).is_none())
+            .and_then(|ext| self.ext_registry.missing_preview_tools_for(ext));
+        if let Some((extension, missing)) = missing_tools {
             let installing = if let Some(request) = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -662,11 +547,7 @@ impl App {
             let _ = tx.send(atlas_model::app_state::BgResult::PreviewReady { tab, path, result });
         } else {
             #[cfg(windows)]
-            if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| atlas_model::preview_cache::is_video_ext(&e.to_lowercase()))
-            {
+            if prefers_shell_preview(&path) {
                 // Explorer's thumbnail cache is near-instant; ffmpeg is the fallback.
                 self.rt.spawn(async move {
                     let p = path.clone();
@@ -742,11 +623,6 @@ impl App {
         self.state.clear_preview(tab);
         self.preview_textures.remove(&tab);
         self.multi_textures.remove(&tab);
-        if let Some(view) = self.preview_view.get_mut(&tab) {
-            view.stack_index = 0;
-            view.stack_drag = None;
-            view.stack_dx = 0.0;
-        }
         self.state.preview.multi.insert(
             tab,
             MultiPreviewState {
@@ -755,11 +631,11 @@ impl App {
                 images: Vec::with_capacity(paths.len()),
             },
         );
-        for (index, path) in paths.into_iter().enumerate() {
+        for path in paths {
             let tx = self.tx.clone();
             let key = key.clone();
             self.rt.spawn(async move {
-                atlas_core::fs::preview::load_multi_thumbnail(tab, key, index, path, tx).await;
+                atlas_core::fs::preview::load_multi_thumbnail(tab, key, path, tx).await;
             });
         }
     }
@@ -819,28 +695,6 @@ impl App {
         let tex = rgba_to_render_image(rgba, w, h)?;
         self.preview_textures.insert(tab, (path, tex.clone()));
         Some(tex)
-    }
-
-    /// Get-or-build the cached multi-selection thumbnail textures for the focused tab.
-    fn focused_multi_textures(&mut self) -> Vec<(PathBuf, Arc<RenderImage>)> {
-        let tab = self.state.focused_tile;
-        let Some(multi) = self.state.preview.multi.get(&tab) else {
-            return Vec::new();
-        };
-        // Rebuild only when the set of decoded images grew.
-        let need = multi.images.len();
-        let have = self.multi_textures.get(&tab).map_or(0, std::vec::Vec::len);
-        if have != need {
-            let built: Vec<(PathBuf, Arc<RenderImage>)> = multi
-                .images
-                .iter()
-                .filter_map(|(p, img)| {
-                    rgba_to_render_image(&img.rgba, img.width, img.height).map(|t| (p.clone(), t))
-                })
-                .collect();
-            self.multi_textures.insert(tab, built);
-        }
-        self.multi_textures.get(&tab).cloned().unwrap_or_default()
     }
 
     /// Toggle the expanded (near-full-window) preview for the focused tab. Bound to
@@ -1639,1273 +1493,6 @@ impl App {
         }
     }
 
-    /// Code/text preview with real syntax highlighting via gpui-component's code editor.
-    fn render_text_preview(
-        &mut self,
-        _muted: Hsla,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let Some(PreviewResult::Text { text, .. }) = self.state.preview.results.get(&tab) else {
-            return div().into_any_element();
-        };
-        let raw = text.clone();
-        let path = self
-            .shown_preview_path(tab)
-            .unwrap_or_else(|| PathBuf::from("<preview>"));
-        let lang = preview_language_for_path(&path);
-
-        // Ensure the editor entity exists (creates lazily or on file change).
-        self.ensure_preview_editor(path, &raw, lang, window, cx);
-
-        let Some(editor) = self.preview_editor.as_ref() else {
-            return div().into_any_element();
-        };
-
-        let state_ref = editor.state.clone();
-        let (smooth_ease, smooth_boost) =
-            crate::app::scroll_smooth_params(self.state.settings.scroll_smoothness);
-        state_ref.update(cx, |state, _| {
-            state.set_scroll_smooth(smooth_ease, smooth_boost);
-        });
-        let raw_for_copy = raw.clone();
-
-        let (surface, border) = {
-            let t = cx.theme();
-            (t.secondary, t.border)
-        };
-
-        v_flex()
-            .id("inspector-text")
-            .group("preview-surface")
-            .relative()
-            .flex_1()
-            .min_h(px(0.))
-            .gap_0()
-            .bg(layer_color(surface, -0.02, 0.30))
-            .border_1()
-            .border_color(border.opacity(0.18))
-            .rounded(px(10.))
-            .overflow_hidden()
-            .child(
-                gpui_component::input::Input::new(&state_ref)
-                    .disabled(editor.path.to_string_lossy().starts_with("remote-preview:"))
-                    .h_full()
-                    .appearance(false),
-            )
-            .child(self.render_floating_preview_controls(PreviewKind::Text, Some(raw_for_copy), cx))
-            .into_any_element()
-    }
-
-    fn render_markdown_preview(
-        &mut self,
-        _muted: Hsla,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let source = match self.state.preview.results.get(&tab) {
-            Some(PreviewResult::Markdown { source, .. }) => source.clone(),
-            _ => return div().into_any_element(),
-        };
-        let (smooth_ease, smooth_boost) =
-            crate::app::scroll_smooth_params(self.state.settings.scroll_smoothness);
-
-        v_flex()
-            .flex_1()
-            .min_h(px(0.))
-            .child(
-                div()
-                    .id("inspector-md")
-                    .group("preview-surface")
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        gpui_component::text::TextView::markdown(
-                            gpui::SharedString::from(format!("preview-md-{:?}", tab)),
-                            source.clone(),
-                        )
-                        .selectable(true)
-                        .scrollable(true)
-                        .scroll_smooth(smooth_ease, smooth_boost)
-                        .h_full()
-                        .p_0(),
-                    )
-                    .child(self.render_floating_preview_controls(
-                        PreviewKind::Markdown,
-                        Some(source),
-                        cx,
-                    )),
-            )
-            .into_any_element()
-    }
-
-    /// Flexible image stage; transparent pixels use the quiet theme surface.
-    fn render_image_preview(&mut self, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let source = match self.state.preview.results.get(&tab) {
-            Some(PreviewResult::Image {
-                original_width,
-                original_height,
-                ..
-            }) => (*original_width, *original_height),
-            Some(PreviewResult::Pdf { width, height, .. }) => (*width, *height),
-            _ => return div().into_any_element(),
-        };
-        let Some(texture) = self.focused_preview_texture() else {
-            return div()
-                .flex_1()
-                .text_color(muted)
-                .child(rust_i18n::t!("inspector_loading").to_string())
-                .into_any_element();
-        };
-        let state = self.preview_view_for_focused();
-        let geometry = state
-            .viewport
-            .map(|viewport| crate::ui::preview_image::ImageGeometry::new(viewport, source, state));
-        let percent = geometry.map_or(100., |g| g.scale * 100.);
-        let fg = cx.theme().foreground;
-        let well = layer_color(cx.theme().background, -0.015, 1.0);
-        let fit = gpui_component::button::Button::new("preview-zoom-fit")
-            .small()
-            .compact()
-            .ghost()
-            .tooltip(rust_i18n::t!("inspector_preview_zoom_fit").to_string())
-            .child(
-                gpui_component::Icon::new(gpui_component::IconName::Frame)
-                    .with_size(gpui_component::Size::Small)
-                    .text_color(fg),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.process_actions(vec![Action::PreviewZoomFit]);
-                cx.notify();
-            }))
-            .map(|button| {
-                accessible_button(
-                    "preview-zoom-fit",
-                    rust_i18n::t!("inspector_preview_zoom_fit").to_string(),
-                    button,
-                )
-            });
-        let actual = gpui_component::button::Button::new("preview-zoom-actual")
-            .small()
-            .compact()
-            .ghost()
-            .label("1:1")
-            .tooltip(rust_i18n::t!("inspector_actual_size").to_string())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let state = this
-                    .preview_view
-                    .entry(this.state.focused_tile)
-                    .or_default();
-                if let Some(viewport) = state.viewport {
-                    let geometry =
-                        crate::ui::preview_image::ImageGeometry::new(viewport, source, *state);
-                    state.zoom = (1. / geometry.fit_scale).clamp(0.1, 48.);
-                    state.pan_x = 0.;
-                    state.pan_y = 0.;
-                }
-                cx.notify();
-            }));
-        let actual = accessible_button(
-            "preview-zoom-actual",
-            rust_i18n::t!("inspector_actual_size").to_string(),
-            actual,
-        );
-        let zoomed = (state.zoom - 1.0).abs() > 0.001;
-        let (surface, border) = (cx.theme().popover, cx.theme().border);
-        // Floating glass pill (Quick Look): appears on hover, stays while zoomed.
-        let pill = div()
-            .absolute()
-            .bottom(px(12.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_0p5()
-                    .px_1()
-                    .py(px(2.))
-                    .rounded(px(999.))
-                    .bg(layer_color(surface, 0.0, 0.86))
-                    .border_1()
-                    .border_color(border.opacity(0.30))
-                    .raised_surface()
-                    .child(
-                        preview_button(
-                            "preview-zoom-out",
-                            AtlasIcon::Minus,
-                            rust_i18n::t!("inspector_preview_zoom_out").to_string(),
-                            fg,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.process_actions(vec![Action::PreviewZoomOut]);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        div()
-                            .min_w(crate::ui::rem_px(40.))
-                            .text_center()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("{percent:.0}%")),
-                    )
-                    .child(
-                        preview_button(
-                            "preview-zoom-in",
-                            AtlasIcon::Plus,
-                            rust_i18n::t!("inspector_preview_zoom_in").to_string(),
-                            fg,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.process_actions(vec![Action::PreviewZoomIn]);
-                            cx.notify();
-                        })),
-                    )
-                    .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(border.opacity(0.5)))
-                    .child(fit)
-                    .child(actual)
-                    .cursor(gpui::CursorStyle::Arrow)
-                    .when(!zoomed, |pill| {
-                        pill.invisible()
-                            .group_hover("preview-image-stage", gpui::Styled::visible)
-                    }),
-            );
-        div()
-            .id("preview-image")
-            .group("preview-image-stage")
-            .relative()
-            .size_full()
-            .min_h(px(0.))
-            .min_w(px(0.))
-            .overflow_hidden()
-            .rounded(px(10.))
-            .bg(well)
-            .child(crate::ui::preview_image::image_canvas(
-                cx.entity(),
-                tab,
-                texture,
-                source,
-                state,
-                cx,
-            ))
-            .child(pill)
-            .into_any_element()
-    }
-
-    fn render_table_preview(&mut self, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let Some(PreviewResult::Table {
-            headers,
-            rows,
-            truncated,
-        }) = self.state.preview.results.get(&tab)
-        else {
-            return div().into_any_element();
-        };
-        let is_glass = self.state.profiles.active().theme.ends_with(" Glass");
-        let (border, stripe, header_bg, fg, surface) = {
-            let t = cx.theme();
-            (
-                t.border,
-                if is_glass {
-                    t.list_even
-                } else {
-                    backdrop_tint(t.list_even, 0.08)
-                },
-                if is_glass {
-                    t.list_head
-                } else {
-                    layer_color(t.secondary, 0.04, 0.88)
-                },
-                t.foreground,
-                t.secondary,
-            )
-        };
-        let cols = headers
-            .len()
-            .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-            .min(50);
-        let shown = rows.len().min(200);
-        let widths = table_column_widths(headers, &rows[..shown], cols);
-        let index_w = 24. + 7. * (shown.max(1).to_string().len() as f32);
-        let total_w = index_w + widths.iter().sum::<f32>();
-        let cell = |width: f32, text: String, color: Hsla| {
-            div()
-                .w(px(width))
-                .flex_shrink_0()
-                .px_2()
-                .truncate()
-                .text_color(color)
-                .child(text)
-        };
-        let mut table = v_flex().w(px(total_w)).text_xs();
-        if !headers.is_empty() {
-            let mut row = h_flex()
-                .h(px(28.))
-                .bg(header_bg)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(cell(index_w, String::new(), muted));
-            for (col, width) in widths.iter().enumerate() {
-                row = row.child(cell(
-                    *width,
-                    headers.get(col).cloned().unwrap_or_default(),
-                    fg,
-                ));
-            }
-            table = table.child(row);
-        }
-        for (i, cells) in rows.iter().take(shown).enumerate() {
-            let mut row = h_flex()
-                .h(px(24.))
-                .border_t_1()
-                .border_color(border.opacity(0.22))
-                .when(i % 2 == 1, |s| s.bg(stripe))
-                .child(cell(index_w, (i + 1).to_string(), muted));
-            for (col, width) in widths.iter().enumerate() {
-                row = row.child(cell(
-                    *width,
-                    cells.get(col).cloned().unwrap_or_default(),
-                    fg,
-                ));
-            }
-            table = table.child(row);
-        }
-        let shape = rust_i18n::t!(
-            "inspector_table_shape",
-            rows = if *truncated {
-                format!("{shown}+")
-            } else {
-                shown.to_string()
-            },
-            cols = cols
-        )
-        .to_string();
-        v_flex()
-            .size_full()
-            .min_h(px(0.))
-            .gap_2()
-            .child(
-                div()
-                    .id("preview-table")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(border.opacity(0.22))
-                    .bg(layer_color(surface, -0.02, 0.30))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id("preview-table-scroll")
-                            .size_full()
-                            .overflow_scroll()
-                            .child(table),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(if *truncated {
-                        format!("{shape} · {}", rust_i18n::t!("preview_truncated"))
-                    } else {
-                        shape
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_document_preview(&mut self, muted: Hsla) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let Some(PreviewResult::Document {
-            title,
-            blocks,
-            truncated,
-        }) = self.state.preview.results.get(&tab)
-        else {
-            return div().into_any_element();
-        };
-        let mut page = v_flex()
-            .gap_3()
-            .p_4()
-            .w_full()
-            .max_w(px(560.))
-            .min_w(px(0.))
-            .min_h(px(720.))
-            .bg(gpui::white())
-            .text_color(gpui::black())
-            .rounded(px(3.))
-            .border_1()
-            .border_color(muted.opacity(0.25))
-            .raised_surface()
-            .text_sm();
-        if !title.is_empty() {
-            page = page.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.))
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title.clone()),
-            );
-        }
-        for (i, block) in blocks.iter().take(200).enumerate() {
-            let is_heading =
-                i == 0 && title.is_empty() || block.len() < 80 && !block.ends_with('.');
-            page = page.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.))
-                    .when(is_heading, |s| {
-                        s.font_weight(gpui::FontWeight::SEMIBOLD).text_lg()
-                    })
-                    .child(block.clone()),
-            );
-        }
-        if *truncated {
-            page = page.child(div().text_xs().text_color(muted).child("Preview truncado"));
-        }
-        div()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .child(v_flex().w_full().items_center().p_3().child(page))
-            .into_any_element()
-    }
-
-    fn render_presentation_preview(&mut self, muted: Hsla) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let Some(PreviewResult::Presentation { slides, truncated }) =
-            self.state.preview.results.get(&tab)
-        else {
-            return div().into_any_element();
-        };
-        let mut col = v_flex()
-            .flex_1()
-            .min_h(px(0.))
-            .gap_3()
-            .overflow_y_scrollbar()
-            .items_center()
-            .p_2()
-            .text_sm();
-        for (i, slide) in slides.iter().enumerate() {
-            let title = if slide.title.is_empty() {
-                format!("Slide {}", i + 1)
-            } else {
-                slide.title.clone()
-            };
-            let mut card = v_flex()
-                .gap_2()
-                .w_full()
-                .max_w(px(520.))
-                .min_w(px(0.))
-                .min_h(px(220.))
-                .p_4()
-                .bg(gpui::white())
-                .text_color(gpui::black())
-                .rounded(px(4.))
-                .border_1()
-                .border_color(muted.opacity(0.25))
-                .raised_surface();
-            card = card.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.))
-                    .text_color(muted)
-                    .text_xs()
-                    .child(format!("Slide {}", i + 1)),
-            );
-            card = card.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.))
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
-            );
-            for line in &slide.body {
-                card = card.child(
-                    h_flex()
-                        .w_full()
-                        .min_w(px(0.))
-                        .gap_2()
-                        .child("•")
-                        .child(div().min_w(px(0.)).child(line.clone())),
-                );
-            }
-            col = col.child(card);
-        }
-        if *truncated {
-            col = col.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(rust_i18n::t!("preview_truncated")),
-            );
-        }
-        col.into_any_element()
-    }
-
-    /// Audio: cover art (or a placeholder) plus title/artist/album/duration/bitrate.
-    fn render_audio_preview(&mut self, muted: Hsla) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let (title, artist, album, duration_secs, bitrate, has_cover) =
-            match self.state.preview.results.get(&tab) {
-                Some(PreviewResult::Audio {
-                    title,
-                    artist,
-                    album,
-                    duration_secs,
-                    bitrate,
-                    cover,
-                }) => (
-                    title.clone(),
-                    artist.clone(),
-                    album.clone(),
-                    *duration_secs,
-                    *bitrate,
-                    cover.is_some(),
-                ),
-                _ => return div().into_any_element(),
-            };
-        let texture = if has_cover {
-            self.focused_preview_texture()
-        } else {
-            None
-        };
-
-        let mut col = v_flex().flex_1().min_h(px(0.)).gap_2();
-        if let Some(tex) = texture {
-            col = col.child(
-                img(tex)
-                    .max_w(px(220.))
-                    .max_h(px(220.))
-                    .rounded_md()
-                    .raised_surface(),
-            );
-        } else {
-            col = col.child(
-                h_flex()
-                    .w(px(220.))
-                    .h(px(220.))
-                    .rounded_md()
-                    .bg(muted)
-                    .opacity(0.15)
-                    .raised_surface()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(AtlasIcon::Music, 44.0, muted)),
-            );
-        }
-
-        let mut meta = v_flex().gap_1();
-        meta = meta.child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.unwrap_or_else(|| rust_i18n::t!("untitled").into())),
-        );
-        if let Some(artist) = artist {
-            meta = meta.child(div().text_sm().text_color(muted).child(artist));
-        }
-        if let Some(album) = album {
-            meta = meta.child(div().text_sm().text_color(muted).child(album));
-        }
-        let (mins, secs) = (duration_secs / 60, duration_secs % 60);
-        let line = match bitrate {
-            Some(br) => format!("{mins}:{secs:02} · {br} kbps"),
-            None => format!("{mins}:{secs:02}"),
-        };
-        meta = meta.child(div().text_xs().text_color(muted).child(line));
-        col.child(meta).into_any_element()
-    }
-
-    /// Ask for the thumbnails of the folder's image/video files (the ring cards).
-    fn request_dir_ring_thumbnails(&mut self, paths: &[PathBuf]) {
-        if let Some(mut wanted) = self
-            .thumb_wanted
-            .lock()
-            .or_else(atlas_model::sync::recover)
-            .ok()
-        {
-            wanted.extend(paths.iter().cloned());
-        }
-        for path in paths {
-            if self.thumb_textures.contains_key(path) {
-                continue;
-            }
-            let is_image = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| atlas_model::preview_cache::is_image_ext(&e.to_ascii_lowercase()));
-            #[cfg(target_os = "windows")]
-            if !is_image {
-                self.request_shell_thumbnail(path);
-                continue;
-            }
-            let _ = is_image;
-            self.request_thumbnail(path);
-        }
-    }
-
-    fn render_dir_preview(&mut self, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.state.focused_tile;
-        let view = cx.entity();
-        let in_archive = self
-            .shown_preview_path(tab)
-            .as_deref()
-            .is_some_and(atlas_core::fs::archive::is_archive_path);
-        let media: Vec<PathBuf> = match self.state.preview.results.get(&tab) {
-            Some(PreviewResult::Dir { entries, .. }) if !in_archive => {
-                dir_media_paths(entries).into_iter().cloned().collect()
-            }
-            _ => Vec::new(),
-        };
-        self.request_dir_ring_thumbnails(&media);
-        let ring_cards: Vec<Arc<RenderImage>> = media
-            .iter()
-            .filter_map(|path| self.grid_thumbnail(path))
-            .collect();
-        let Some(PreviewResult::Dir {
-            entries,
-            total_count,
-            total_size,
-        }) = self.state.preview.results.get(&tab)
-        else {
-            return div().into_any_element();
-        };
-        let container = self.shown_preview_path(tab);
-        let archive = container
-            .as_deref()
-            .is_some_and(atlas_core::fs::archive::is_archive_path);
-        let (dirs, files) =
-            entries.iter().fold(
-                (0, 0),
-                |(d, f), e| {
-                    if e.is_dir {
-                        (d + 1, f)
-                    } else {
-                        (d, f + 1)
-                    }
-                },
-            );
-        let (total_count, total_size) = (*total_count, *total_size);
-        let mut hero = Vec::new();
-        if let Some(container) = container.as_ref() {
-            let kind = if archive {
-                FileKind::File
-            } else {
-                FileKind::Dir
-            };
-            let extension = archive.then(|| {
-                container
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default()
-            });
-            hero.push(HeroItem::Icon {
-                path: container.clone(),
-                kind,
-                extension,
-            });
-        }
-        for e in entries.iter().filter(|e| !e.is_dir).take(2) {
-            hero.push(HeroItem::Icon {
-                path: if archive {
-                    PathBuf::new()
-                } else {
-                    e.path.clone()
-                },
-                kind: FileKind::File,
-                extension: e.extension.clone(),
-            });
-        }
-        // Only real thumbnails are shown; while media thumbnails are still
-        // loading, reserve the exact ring footprint so the stats and list do
-        // not jump downward by 236 px when the first thumbnail arrives.
-        let hero = if ring_cards.is_empty() {
-            if media.is_empty() {
-                None
-            } else {
-                Some(div().w(px(236.)).h(px(236.)).mx_auto().into_any_element())
-            }
-        } else {
-            let key = container.clone().unwrap_or_default();
-            let ring = crate::ui::dir_ring::ensure(&mut self.dir_ring, cx);
-            ring.update(cx, |ring, _| ring.set_items(&key, ring_cards));
-            Some(ring.into_any_element())
-        };
-        let stats = self.stat_row(
-            [
-                (AtlasIcon::Folder, dirs, "inspector_kind_folders"),
-                (AtlasIcon::File, files, "inspector_kind_files"),
-                (AtlasIcon::Grid, total_count, "inspector_kind_items"),
-            ],
-            Some(total_size),
-            muted,
-            cx,
-        );
-        let mut list = v_flex().gap_1().text_xs();
-        for e in entries {
-            let row_kind = if e.is_dir {
-                FileKind::Dir
-            } else {
-                FileKind::File
-            };
-            let path = e.path.clone();
-            let is_dir = e.is_dir;
-            let size = e.size.map(format_size).unwrap_or_default();
-            list = list.child(
-                h_flex()
-                    .id(SharedString::from(format!(
-                        "inspector-dir-row-{}",
-                        path.display()
-                    )))
-                    .gap_2()
-                    .items_center()
-                    .rounded(px(6.))
-                    .px_1()
-                    .py(px(2.))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.82))
-                    .child(
-                        div().w(px(16.)).child(
-                            match self.icon_tex_for_entry(&row_kind, e.extension.as_deref()) {
-                                Some(tex) => gpui::img(tex)
-                                    .w(px(14.))
-                                    .h(px(14.))
-                                    .flex_none()
-                                    .into_any_element(),
-                                // Cache variant follows light/dark surfaces.
-                                None => gpui::img(
-                                    self.liquid_glass_icon(&row_kind, e.extension.as_deref())
-                                        .for_size(14.0),
-                                )
-                                .w(px(14.))
-                                .h(px(14.))
-                                .flex_none()
-                                .into_any_element(),
-                            },
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .child(e.name.clone()),
-                    )
-                    .child(div().text_color(muted).child(size))
-                    .on_click({
-                        let view = view.clone();
-                        let path = path.clone();
-                        move |ev, _window, cx| {
-                            if ev.click_count() < 2 || archive {
-                                return;
-                            }
-                            view.update(cx, |this, cx| {
-                                let tile = this.state.focused_tile;
-                                if is_dir {
-                                    this.navigate_entry(tile, path.clone());
-                                } else {
-                                    this.process_actions(vec![Action::Open(vec![path.clone()])]);
-                                }
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .when(!archive, |row| {
-                        row.on_file_drag_anchor(view.clone(), path.clone())
-                    })
-                    .when(is_dir && !archive, {
-                        let nav_path = path.clone();
-                        let dest = match self.folder_drop_command(tab, &path) {
-                            crate::ui::drag_hover::DragHoverDropCommand::TransferTo(dest) => dest,
-                            _ => path.clone(),
-                        };
-                        let dest_move = dest.clone();
-                        let dest_copy = dest;
-                        let mv = view.clone();
-                        let cpv = view.clone();
-                        move |row| {
-                            use crate::ui::drag_hover::{
-                                drag_hover_recorder_with_drop, DragHoverCommand,
-                                DragHoverDropCommand, DragHoverId, DragHoverKind,
-                            };
-                            row.on_prepaint_child(drag_hover_recorder_with_drop(
-                                DragHoverId::Inspector(dest_move.clone()),
-                                DragHoverKind::Folder,
-                                DragHoverCommand::NavigatePathIn(tab, nav_path),
-                                DragHoverDropCommand::TransferTo(dest_move.clone()),
-                                &mv,
-                            ))
-                            .on_drop::<DraggedFiles>(move |d, _window, cx| {
-                                let (paths, dest) = (d.paths.clone(), dest_move.clone());
-                                mv.update(cx, |this, cx| {
-                                    this.execute_drag_hover_drop_command(
-                                        DragHoverDropCommand::TransferTo(dest),
-                                        paths,
-                                        true,
-                                    );
-                                    cx.notify();
-                                });
-                            })
-                            .on_drop::<gpui::ExternalPaths>(move |paths, _window, cx| {
-                                let (paths, dest) = (paths.paths().to_vec(), dest_copy.clone());
-                                cpv.update(cx, |this, cx| {
-                                    this.execute_drag_hover_drop_command(
-                                        DragHoverDropCommand::TransferTo(dest),
-                                        paths,
-                                        false,
-                                    );
-                                    cx.notify();
-                                });
-                            })
-                        }
-                    }),
-            );
-        }
-        if entries.len() < total_count && entries.len() >= DIR_PREVIEW_LIMIT {
-            list = list.child(
-                div().text_color(muted).child(
-                    rust_i18n::t!(
-                        "inspector_and_more",
-                        count = total_count - DIR_PREVIEW_LIMIT
-                    )
-                    .to_string(),
-                ),
-            );
-        }
-        let border = cx.theme().border;
-        v_flex()
-            .size_full()
-            .min_h(px(0.))
-            .gap_3()
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_3()
-                    .pt_3()
-                    .children(hero)
-                    .child(stats),
-            )
-            .child(
-                div()
-                    .id("inspector-dir")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border.opacity(0.25))
-                    .overflow_y_scroll()
-                    .child(list),
-            )
-            .into_any_element()
-    }
-
-    fn render_multi(
-        &mut self,
-        summary: &SelectionSummary,
-        muted: Hsla,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let textures = self.focused_multi_textures();
-        let (fg, border) = (cx.theme().foreground, cx.theme().border);
-        // Real thumbnails only, orbiting in the ring; no ring when nothing decoded.
-        // PDFs rasterise to a mostly blank white page: not worth a ring card.
-        let cards: Vec<Arc<RenderImage>> = textures
-            .iter()
-            .filter(|(path, _)| {
-                !path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-            })
-            .take(RING_LIMIT)
-            .map(|(_, texture)| texture.clone())
-            .collect();
-        let hero = if cards.is_empty() {
-            None
-        } else {
-            let key = PathBuf::from(format!(
-                "multi:{}:{}",
-                summary.count,
-                textures
-                    .first()
-                    .map(|(p, _)| p.display().to_string())
-                    .unwrap_or_default()
-            ));
-            let ring = crate::ui::dir_ring::ensure(&mut self.dir_ring, cx);
-            ring.update(cx, |ring, _| ring.set_items(&key, cards));
-            Some(ring.into_any_element())
-        };
-        let others = summary
-            .count
-            .saturating_sub(summary.dir_count + summary.image_count);
-        let stats = self.stat_row(
-            [
-                (
-                    AtlasIcon::Folder,
-                    summary.dir_count,
-                    "inspector_kind_folders",
-                ),
-                (
-                    AtlasIcon::Image,
-                    summary.image_count,
-                    "inspector_kind_images",
-                ),
-                (AtlasIcon::File, others, "inspector_kind_files"),
-            ],
-            None,
-            muted,
-            cx,
-        );
-        let rows = summary.items.iter().map(|item| {
-            h_flex()
-                .h(crate::ui::rem_px(26.))
-                .flex_shrink_0()
-                .gap_2()
-                .px_2()
-                .rounded(px(6.))
-                .min_w(px(0.))
-                .child(
-                    self.file_icon_for_entry(&item.path, &item.kind, item.extension.as_deref())
-                        .element(16., muted),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(fg)
-                        .child(item.name.clone()),
-                )
-                .when_some(item.size, |row, size| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format_size(size)),
-                    )
-                })
-        });
-        let hidden = summary.count.saturating_sub(summary.items.len());
-        v_flex()
-            .size_full()
-            .min_h(px(0.))
-            .gap_3()
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_3()
-                    .pt_3()
-                    .children(hero)
-                    .child(stats),
-            )
-            .child(
-                div()
-                    .id("preview-multi-list")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border.opacity(0.25))
-                    .overflow_y_scroll()
-                    .child(v_flex().children(rows).when(hidden > 0, |list| {
-                        list.child(div().px_2().pt_1().text_xs().text_color(muted).child(
-                            rust_i18n::t!("inspector_more_items", count = hidden).to_string(),
-                        ))
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// Quick Look-style stack: `front` large in the middle, its neighbours
-    /// peeking out behind on either side. `dx` slides the front card while the
-    /// user swipes.
-    #[allow(dead_code)]
-    fn stack_hero(
-        &self,
-        items: &[HeroItem],
-        front: usize,
-        dx: f32,
-        interactive: bool,
-        muted: Hsla,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        // Opaque cards: translucent theme surfaces would let the stack bleed through.
-        let card_bg = layer_color(cx.theme().background, 0.05, 1.0);
-        let border = cx.theme().border;
-        let card = |item: &HeroItem, edge: f32| -> gpui::Div {
-            let content = match item {
-                HeroItem::Texture(texture) => img(texture.clone())
-                    .size_full()
-                    .rounded(px(10.))
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .into_any_element(),
-                HeroItem::Icon {
-                    path,
-                    kind,
-                    extension,
-                } => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        self.file_icon_for_entry(path, kind, extension.as_deref())
-                            .element(edge * 0.56, muted),
-                    )
-                    .into_any_element(),
-            };
-            div()
-                .size(crate::ui::rem_px(edge))
-                .p(px(4.))
-                .rounded(px(14.))
-                .bg(card_bg)
-                .border_1()
-                .border_color(border.opacity(0.45))
-                .raised_surface()
-                .child(content)
-        };
-        let mut stack = div()
-            .relative()
-            .flex_shrink_0()
-            .w(crate::ui::rem_px(236.))
-            .h(crate::ui::rem_px(150.));
-        let n = items.len();
-        if n == 0 {
-            return stack.into_any_element();
-        }
-        let front = front % n;
-        // Previous card peeks left, next card peeks right.
-        let mut backs: Vec<(usize, f32, &'static str, isize)> = Vec::new();
-        if n > 1 {
-            backs.push(((front + n - 1) % n, 4., "preview-stack-prev", -1));
-        }
-        if n > 2 || (n == 2 && front == 0) {
-            backs.push(((front + 1) % n, 148., "preview-stack-next", 1));
-        }
-        if n == 2 && front == 1 {
-            backs.retain(|b| b.3 < 0);
-        }
-        for (index, left, id, step) in backs {
-            let app = cx.entity();
-            let back = div()
-                .id(id)
-                .accessibility_id(id)
-                .role(gpui::Role::Button)
-                .absolute()
-                .left(crate::ui::rem_px(left))
-                .top(crate::ui::rem_px(4.))
-                .opacity(0.82)
-                .child(card(&items[index], 84.));
-            if !interactive {
-                stack = stack.child(back);
-                continue;
-            }
-            stack = stack.child(back.cursor_pointer().hover(|s| s.opacity(1.)).on_mouse_up(
-                MouseButton::Left,
-                move |_, _, cx| {
-                    app.update(cx, |this, cx| {
-                        let tab = this.state.focused_tile;
-                        let view = this.preview_view.entry(tab).or_default();
-                        if view.stack_dx.abs() >= 4. {
-                            // A swipe that ends over a peeking card is still a swipe.
-                            finish_stack_swipe(this, n, cx);
-                            return;
-                        }
-                        view.stack_index = step_index(view.stack_index, step, n);
-                        view.stack_drag = None;
-                        view.stack_dx = 0.;
-                        cx.notify();
-                    });
-                    cx.stop_propagation();
-                },
-            ));
-        }
-        let lift = (dx.abs() / 160.).min(1.);
-        stack = stack.child(
-            div()
-                .absolute()
-                .left(crate::ui::rem_px(56.))
-                .top(crate::ui::rem_px(24.))
-                .ml(px(dx))
-                .opacity(1. - lift * 0.35)
-                .child(card(&items[front], 124.)),
-        );
-        stack.into_any_element()
-    }
-
-    /// Interactive multi-selection stack: swipe the front photo, scroll, or
-    /// click a peeking card to bring it forward; the caption names the card.
-    #[allow(dead_code)]
-    fn stack_carousel(
-        &self,
-        hero: Vec<(HeroItem, String)>,
-        muted: Hsla,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let n = hero.len();
-        let view = self.preview_view_for_focused();
-        let front = if n == 0 { 0 } else { view.stack_index % n };
-        let caption = hero
-            .get(front)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_default();
-        let (items, _): (Vec<HeroItem>, Vec<String>) = hero.into_iter().unzip();
-        let stack = self.stack_hero(&items, front, view.stack_dx, true, muted, cx);
-        let app = cx.entity();
-        let (down, moved, up, out, wheel) =
-            (app.clone(), app.clone(), app.clone(), app.clone(), app);
-        let fg = cx.theme().foreground;
-        v_flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                div()
-                    .id("preview-stack")
-                    .accessibility_id("preview-stack")
-                    .role(gpui::Role::Group)
-                    .cursor(if view.stack_drag.is_some() {
-                        gpui::CursorStyle::ClosedHand
-                    } else {
-                        gpui::CursorStyle::OpenHand
-                    })
-                    .child(stack)
-                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                        down.update(cx, |this, cx| {
-                            let tab = this.state.focused_tile;
-                            let view = this.preview_view.entry(tab).or_default();
-                            view.stack_drag = Some(f32::from(event.position.x));
-                            view.stack_dx = 0.;
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_move(move |event, _, cx| {
-                        moved.update(cx, |this, cx| {
-                            let tab = this.state.focused_tile;
-                            let view = this.preview_view.entry(tab).or_default();
-                            let Some(start) = view.stack_drag else { return };
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                view.stack_drag = None;
-                                view.stack_dx = 0.;
-                            } else {
-                                view.stack_dx =
-                                    (f32::from(event.position.x) - start).clamp(-120., 120.);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        up.update(cx, |this, cx| finish_stack_swipe(this, n, cx));
-                    })
-                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                        out.update(cx, |this, cx| finish_stack_swipe(this, n, cx));
-                    })
-                    .on_scroll_wheel(move |event, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let amount = if f32::from(delta.x).abs() > f32::from(delta.y).abs() {
-                            f32::from(delta.x)
-                        } else {
-                            f32::from(delta.y)
-                        };
-                        wheel.update(cx, |this, cx| {
-                            let tab = this.state.focused_tile;
-                            let view = this.preview_view.entry(tab).or_default();
-                            view.stack_wheel += amount;
-                            if view.stack_wheel.abs() >= 36. {
-                                let step = if view.stack_wheel > 0. { -1 } else { 1 };
-                                view.stack_index = step_index(view.stack_index, step, n);
-                                view.stack_wheel = 0.;
-                                cx.notify();
-                            }
-                        });
-                        cx.stop_propagation();
-                    }),
-            )
-            .when(n > 0, |col| {
-                col.child(
-                    h_flex()
-                        .max_w(crate::ui::rem_px(236.))
-                        .gap_1p5()
-                        .items_center()
-                        .text_xs()
-                        .child(div().min_w(px(0.)).truncate().text_color(fg).child(caption))
-                        .when(n > 1, |row| {
-                            row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .rounded(px(999.))
-                                    .bg(muted.opacity(0.16))
-                                    .text_color(muted)
-                                    .child(format!("{} / {n}", front + 1)),
-                            )
-                        }),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// Icon + number chips (labels live in tooltips) and an optional size chip.
-    fn stat_row<const N: usize>(
-        &self,
-        counts: [(AtlasIcon, usize, &'static str); N],
-        size: Option<u64>,
-        muted: Hsla,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let (fg, surface) = (cx.theme().foreground, cx.theme().secondary);
-        let chip = |id: SharedString, glyph: AtlasIcon, text: String, tip: String| {
-            h_flex()
-                .id(id)
-                .gap_1()
-                .items_center()
-                .px_2()
-                .py(px(2.))
-                .rounded(px(999.))
-                .bg(layer_color(surface, 0.02, 0.70))
-                .text_xs()
-                .text_color(fg)
-                .child(icon(glyph, 12., muted))
-                .child(text)
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-        };
-        let mut row = h_flex().flex_wrap().justify_center().gap_1();
-        for (glyph, count, key) in counts {
-            if count > 0 {
-                row = row.child(chip(
-                    SharedString::from(format!("preview-stat-{key}")),
-                    glyph,
-                    count.to_string(),
-                    format!("{count} {}", rust_i18n::t!(key)),
-                ));
-            }
-        }
-        if let Some(size) = size {
-            row = row.child(chip(
-                "preview-stat-size".into(),
-                AtlasIcon::HardDrive,
-                format_size(size),
-                rust_i18n::t!("inspector_total_size").to_string(),
-            ));
-        }
-        row.into_any_element()
-    }
-
     /// Summary for the browsed folder when nothing is selected.
     fn folder_summary(&self) -> Option<SelectionSummary> {
         let path = self
@@ -2933,62 +1520,6 @@ impl App {
             ..SelectionSummary::default()
         })
     }
-}
-
-/// Cards the folder ring can orbit.
-/// Kept small on purpose: a crowded ring hides the picture in front.
-const RING_LIMIT: usize = 7;
-
-/// Files of a folder preview that have a real picture to show (images, videos).
-fn dir_media_paths(entries: &[atlas_model::preview_cache::DirPreviewEntry]) -> Vec<&PathBuf> {
-    entries
-        .iter()
-        .filter(|e| {
-            !e.is_dir
-                && e.extension.as_deref().is_some_and(|ext| {
-                    let ext = ext.to_ascii_lowercase();
-                    atlas_model::preview_cache::is_image_ext(&ext)
-                        || atlas_model::preview_cache::is_video_ext(&ext)
-                })
-        })
-        .map(|e| &e.path)
-        .take(RING_LIMIT)
-        .collect()
-}
-
-/// Cards the multi-selection carousel can cycle through.
-const STACK_LIMIT: usize = 48;
-
-fn step_index(index: usize, step: isize, n: usize) -> usize {
-    if n == 0 {
-        return 0;
-    }
-    (index as isize + step).rem_euclid(n as isize) as usize
-}
-
-/// Release of a swipe: past the threshold the photo slides to its neighbour.
-fn finish_stack_swipe(app: &mut App, n: usize, cx: &mut Context<App>) {
-    let tab = app.state.focused_tile;
-    let view = app.preview_view.entry(tab).or_default();
-    if view.stack_drag.take().is_none() {
-        return;
-    }
-    if view.stack_dx <= -48. {
-        view.stack_index = step_index(view.stack_index, 1, n);
-    } else if view.stack_dx >= 48. {
-        view.stack_index = step_index(view.stack_index, -1, n);
-    }
-    view.stack_dx = 0.;
-    cx.notify();
-}
-
-enum HeroItem {
-    Texture(Arc<RenderImage>),
-    Icon {
-        path: PathBuf,
-        kind: FileKind,
-        extension: Option<String>,
-    },
 }
 
 pub(crate) fn tool_label(name: &str) -> String {
@@ -3039,35 +1570,6 @@ impl RenderOnce for PreviewButton {
     }
 }
 
-fn preview_button(id: &'static str, glyph: AtlasIcon, label: String, color: Hsla) -> PreviewButton {
-    PreviewButton {
-        id,
-        label: label.clone(),
-        button: gpui_component::button::Button::new(id)
-            .small()
-            .compact()
-            .ghost()
-            .tooltip(label)
-            .child(icon(glyph, 14., color)),
-    }
-}
-
-/// Content-sized column widths (approximate glyph width), clamped so one long
-/// cell cannot push every other column out of view.
-fn table_column_widths(headers: &[String], rows: &[Vec<String>], cols: usize) -> Vec<f32> {
-    (0..cols)
-        .map(|col| {
-            let longest = std::iter::once(headers.get(col))
-                .chain(rows.iter().take(60).map(|row| row.get(col)))
-                .flatten()
-                .map(|text| text.chars().count())
-                .max()
-                .unwrap_or(0);
-            (longest as f32 * 6.6 + 18.).clamp(48., 240.)
-        })
-        .collect()
-}
-
 fn preview_icon_button(
     id: &'static str,
     glyph: gpui_component::IconName,
@@ -3088,34 +1590,6 @@ fn preview_icon_button(
                     .text_color(color),
             ),
     }
-}
-
-fn preview_summary(summary: &SelectionSummary, result: Option<&PreviewResult>) -> String {
-    let mut parts = Vec::new();
-    if let Some(PreviewResult::Image {
-        original_width,
-        original_height,
-        ..
-    }) = result
-    {
-        parts.push(format!("{original_width} × {original_height} px"));
-    }
-    if summary.count > 1 {
-        if summary.file_count > 0 {
-            parts.push(
-                rust_i18n::t!("inspector_files_count", count = summary.file_count).to_string(),
-            );
-        }
-        if summary.dir_count > 0 {
-            parts.push(
-                rust_i18n::t!("inspector_folders_count", count = summary.dir_count).to_string(),
-            );
-        }
-    }
-    if summary.known_size_count > 0 {
-        parts.push(format_size(summary.total_size));
-    }
-    parts.join(" · ")
 }
 
 enum PreviewKind {
@@ -3154,6 +1628,13 @@ fn wrap_preview_error(msg: &str) -> Vec<String> {
     lines
 }
 
+/// Pictures core has no fast thumbnail for (videos).
+#[cfg(windows)]
+fn prefers_shell_preview(path: &std::path::Path) -> bool {
+    let previewer = atlas_core::fs::preview::registry().for_path(path);
+    previewer.supports_static_preview() && !previewer.supports_thumbnail()
+}
+
 #[cfg(test)]
 mod tests {
     use super::wrap_preview_error;
@@ -3162,9 +1643,42 @@ mod tests {
     fn preview_errors_wrap_to_short_lines() {
         let lines =
             wrap_preview_error("PSD preview unavailable. Install a PSD decoder preview extension.");
+
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|line| line.len() <= 52));
     }
+}
+
+fn preview_summary(summary: &SelectionSummary, result: Option<&PreviewResult>) -> String {
+    let mut parts = Vec::new();
+
+    if let Some(PreviewResult::Image {
+        original_width,
+        original_height,
+        ..
+    }) = result
+    {
+        parts.push(format!("{original_width} × {original_height} px"));
+    }
+
+    if summary.count > 1 {
+        if summary.file_count > 0 {
+            parts.push(
+                rust_i18n::t!("inspector_files_count", count = summary.file_count).to_string(),
+            );
+        }
+        if summary.dir_count > 0 {
+            parts.push(
+                rust_i18n::t!("inspector_folders_count", count = summary.dir_count).to_string(),
+            );
+        }
+    }
+
+    if summary.known_size_count > 0 {
+        parts.push(format_size(summary.total_size));
+    }
+
+    parts.join(" · ")
 }
 
 fn floating_icon_button(
@@ -3264,7 +1778,7 @@ fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSum
         if entry
             .extension()
             .as_deref()
-            .is_some_and(atlas_model::preview_cache::is_image_ext)
+            .is_some_and(|ext| atlas_core::fs::preview::registry().for_ext(ext).id() == "image")
         {
             s.image_count += 1;
         }

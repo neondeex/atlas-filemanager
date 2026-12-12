@@ -11,10 +11,10 @@
 use crate::app::App;
 use crate::ui::inspector::rgba_to_render_image;
 use atlas_model::app_state::BgResult;
+use atlas_model::preview_cache::ImageData;
 use gpui::ColorExt as _;
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage};
 use gpui_component::ActiveTheme as _;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -423,12 +423,7 @@ impl App {
     /// command template). Idempotent and throttled: skips if already known or if the
     /// external-process cap is reached (re-issued next frame). On completion it reports
     /// via the same `BgResult::GridThumbnailReady` path as native decodes.
-    pub(crate) fn request_ext_thumbnail(
-        &mut self,
-        path: &std::path::Path,
-        run_tmpl: String,
-        tools: HashMap<String, PathBuf>,
-    ) {
+    pub(crate) fn request_ext_thumbnail(&mut self, path: &std::path::Path) {
         if atlas_core::vault::live::is_private(path) {
             return;
         }
@@ -465,25 +460,17 @@ impl App {
                 {
                     return Err(());
                 }
-                #[cfg(target_os = "linux")]
-                if let Some(thumb) =
-                    atlas_core::fs::preview::freedesktop_thumbnail(&path, THUMB_MAX_EDGE)
-                {
-                    return Ok(Some(thumb));
-                }
-                let thumb = atlas_core::ext::runner::run_thumbnail(
-                    &path,
-                    &run_tmpl,
-                    &tools,
-                    THUMB_MAX_EDGE,
-                );
-                Ok(thumb)
+                Ok(atlas_core::fs::preview::load_thumbnail(&path, THUMB_MAX_EDGE))
             })
             .await;
 
             let bg = match result {
                 Ok(Err(())) => BgResult::GridThumbnailSkipped { path: report },
-                Ok(Ok(Some((rgba, width, height)))) => BgResult::GridThumbnailReady {
+                Ok(Ok(Some(ImageData {
+                    rgba,
+                    width,
+                    height,
+                }))) => BgResult::GridThumbnailReady {
                     path: report,
                     rgba,
                     width,
@@ -573,7 +560,11 @@ impl App {
 
             let bg = match result {
                 Ok(Err(())) => BgResult::GridThumbnailSkipped { path: report },
-                Ok(Ok(Some((rgba, width, height)))) => BgResult::GridThumbnailReady {
+                Ok(Ok(Some(ImageData {
+                    rgba,
+                    width,
+                    height,
+                }))) => BgResult::GridThumbnailReady {
                     path: report,
                     rgba,
                     width,
@@ -628,60 +619,16 @@ impl App {
 /// Decode `path` and box-resize so its longest edge is `max_edge`, returning packed
 /// RGBA8. Returns an empty vec on any failure (cached as a permanent miss).
 fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
-    if atlas_core::fs::preview::is_cloud_placeholder(path) {
-        return BgResult::GridThumbnailReady {
-            path: path.to_path_buf(),
-            rgba: Vec::new(),
-            width: 0,
-            height: 0,
-        };
-    }
-    if let Ok(meta) = std::fs::metadata(path) {
-        if meta.len() == 0 {
-            return BgResult::GridThumbnailReady {
-                path: path.to_path_buf(),
-                rgba: Vec::new(),
-                width: 0,
-                height: 0,
-            };
-        }
-    }
+    let ImageData {
+        rgba,
+        width,
+        height,
+    } = atlas_core::fs::preview::load_thumbnail(path, max_edge).unwrap_or_default();
 
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let result = if atlas_model::preview_cache::is_audio_ext(&ext) {
-        atlas_core::fs::preview::extract_audio_thumbnail(path, max_edge)
-    } else if ext == "svg" {
-        atlas_core::fs::preview::decode_svg(path, max_edge)
-    } else if atlas_model::preview_cache::is_model_ext(&ext) {
-        atlas_core::fs::preview::model_thumbnail(path, max_edge)
-    } else {
-        image::open(path).ok().map(|img| {
-            let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-            let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-            (thumb.into_raw(), w, h)
-        })
-    };
-
-    #[cfg(target_os = "linux")]
-    let result = result.or_else(|| atlas_core::fs::preview::freedesktop_thumbnail(path, max_edge));
-
-    match result {
-        Some((rgba, width, height)) => BgResult::GridThumbnailReady {
-            path: path.to_path_buf(),
-            rgba,
-            width,
-            height,
-        },
-        None => BgResult::GridThumbnailReady {
-            path: path.to_path_buf(),
-            rgba: Vec::new(),
-            width: 0,
-            height: 0,
-        },
+    BgResult::GridThumbnailReady {
+        path: path.to_path_buf(),
+        rgba,
+        width,
+        height,
     }
 }
