@@ -1338,7 +1338,14 @@ impl App {
                     .h(crate::ui::rem_px(14.))
                     .bg(border.opacity(0.35)),
             )
-            .child(view_btn)
+            .child(
+                div()
+                    .on_prepaint_child(crate::ui::overlays::guide_anchor(
+                        crate::ui::overlays::ANCHOR_VIEWS,
+                        &view,
+                    ))
+                    .child(view_btn),
+            )
             .into_any_element();
 
         (filter_pill, controls_pill)

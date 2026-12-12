@@ -16,6 +16,9 @@ use crate::app::App;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window};
 
+pub(crate) use getting_started::SETUP_PROFILE_STEP;
+pub(crate) use guide::{guide_anchor, ANCHOR_CLOUD, ANCHOR_DRIVES, ANCHOR_TAGS, ANCHOR_VIEWS};
+
 impl App {
     /// Build the overlay layers for the current frame. Empty when nothing is open.
     pub(crate) fn render_overlays(
@@ -68,16 +71,13 @@ impl App {
             layers.push(self.render_settings(window, cx));
         }
         if self.state.overlay.show_guide {
-            layers.push(self.render_guide(cx));
+            layers.push(self.render_guide(window, cx));
         }
         if self.state.overlay.guide_coach.is_some() {
-            layers.push(self.render_guide_coach(cx));
+            layers.push(self.render_guide_coach(window, cx));
         }
         if self.state.overlay.show_getting_started {
             layers.push(self.render_getting_started(window, cx));
-        }
-        if self.state.overlay.getting_started_welcome_since.is_some() {
-            layers.push(self.render_getting_started_welcome(window, cx));
         }
         if self.state.ext.show_manager {
             layers.push(self.render_ext_manager(window, cx));
@@ -239,6 +239,7 @@ mod ext_manager;
 mod ext_prompt;
 mod getting_started;
 mod guide;
+mod keycap;
 pub(crate) mod legal;
 mod properties;
 mod rename_profile;

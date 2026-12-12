@@ -23,10 +23,14 @@ pub(crate) fn theme_is_available(name: &str) -> bool {
     )
 }
 
+/// Where the other retired presets land. Pinned rather than [`DEFAULT_THEME`] so
+/// a saved light preset doesn't turn dark when the default changes.
+const RETIRED_THEME_REPLACEMENT: &str = "Atlas Light Glass";
+
 fn migrated_theme_name(name: &str) -> &str {
     match name {
         "Default Dark" => "Atlas Graphite Glass",
-        name if !theme_is_available(name) => DEFAULT_THEME,
+        name if !theme_is_available(name) => RETIRED_THEME_REPLACEMENT,
         name => name,
     }
 }

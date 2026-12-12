@@ -341,6 +341,13 @@ pub struct App {
     /// Native input backing the rename-active-profile dialog.
     pub(crate) rename_profile_input: Option<Entity<InputState>>,
     pub(crate) getting_started_profile_input: Option<Entity<InputState>>,
+    /// Pointer across the setup's membership pass (0..1), for its foil sheen.
+    pub(crate) getting_started_pass_pointer: Option<f32>,
+    /// Setup view picked before the current one, and when it changed, so the
+    /// strip of view miniatures can hand its width over.
+    pub(crate) getting_started_view_change: Option<(usize, std::time::Instant)>,
+    /// Window bounds of UI the guide coach can spotlight, by anchor id.
+    pub(crate) guide_anchors: HashMap<&'static str, gpui::Bounds<gpui::Pixels>>,
     /// Native input backing create/rename tag.
     pub(crate) create_tag_input: Option<Entity<InputState>>,
     pub(crate) renaming_profile_idx: Option<usize>,

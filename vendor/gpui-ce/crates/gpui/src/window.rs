@@ -2889,6 +2889,14 @@ impl Window {
         self.refresh();
     }
 
+    /// Overrides the logical viewport size for tests. Paired with [`Self::set_scale_factor`]
+    /// it renders a HiDPI frame into a 1x platform surface of the matching device size.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_viewport_size(&mut self, size: Size<Pixels>) {
+        self.viewport_size = size;
+        self.refresh();
+    }
+
     /// The size of an em for the base font of the application. Adjusting this value allows the
     /// UI to scale, just like zooming a web page.
     pub fn rem_size(&self) -> Pixels {

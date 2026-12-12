@@ -256,7 +256,7 @@ impl ProfileScoped for HiddenPlacesFeature {
 
 /// Name of the theme applied to new profiles. Must match a theme registered in
 /// `ThemeRegistry` (see `crates/atlas-ui/assets/themes/atlas-themes.json`).
-pub const DEFAULT_THEME: &str = "Atlas Light Glass";
+pub const DEFAULT_THEME: &str = "Atlas Ember";
 
 fn default_theme() -> String {
     DEFAULT_THEME.to_string()

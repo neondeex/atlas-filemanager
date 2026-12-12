@@ -151,6 +151,7 @@ phosphor_icons!(
     "arrow-up",
     "arrow-down",
     "tray-arrow-down",
+    "file-zip",
     // Sidebar duotone variants (Phosphor Duotone: 20% opacity fill + crisp outline).
     "house-duotone",
     "monitor-duotone",

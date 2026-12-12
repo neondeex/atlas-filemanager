@@ -264,7 +264,9 @@ impl App {
             OverlayClaim::BatchRename => Some(self.batch_focus_handle(window, cx)),
             OverlayClaim::RenamingProfile => Some(self.rename_profile_focus(window, cx)),
             OverlayClaim::GettingStarted => {
-                if self.state.overlay.getting_started_step == 0 {
+                if self.state.overlay.getting_started_step
+                    == crate::ui::overlays::SETUP_PROFILE_STEP
+                {
                     Some(self.getting_started_profile_focus(window, cx))
                 } else {
                     Some(self.overlay_focus(cx))

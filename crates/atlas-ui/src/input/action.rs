@@ -254,7 +254,8 @@ pub enum Action {
     StopGuideCoach,
     /// Download + activate an Open VSX icon theme (`icon-manager.download-*` command id).
     DownloadIconTheme(String),
-    StartGettingStarted,
+    /// Dissolve the first-run setup into the app (animated close).
+    FinishGettingStarted,
     CloseGettingStarted,
     OpenExtManager,
     /// Manually persist settings/session/profiles now, regardless of the

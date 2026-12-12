@@ -21,6 +21,8 @@ mod zip_docx;
 mod brand_flow;
 #[path = "preview_lab/compat.rs"]
 mod compat;
+#[path = "preview_lab/marketing.rs"]
+mod marketing;
 
 const IMAGE_SIZE: (usize, usize) = (1536, 1024);
 const VARIANTS: [(&str, &str, f32, f32); 4] = [
@@ -40,6 +42,10 @@ pub(crate) fn prepare(initial_paths: Vec<PathBuf>) -> Vec<PathBuf> {
         std::env::var_os("ATLAS_CONFIG_DIR").is_some_and(|path| !path.is_empty()),
         "ATLAS_PREVIEW_LAB requires an isolated ATLAS_CONFIG_DIR"
     );
+    // Marketing captures run over a real demo workspace passed on the command line.
+    if std::env::var_os("ATLAS_MARKETING_LAB").is_some() {
+        return initial_paths;
+    }
     let fixtures = directory.join("fixtures");
     // The format matrix is prepared externally with real Office/PSD/RAR files.
     // In particular, do not replace its ZIP with the generic preview fixture.
@@ -236,6 +242,10 @@ pub(crate) fn install(view: &Entity<App>, window: &mut Window, cx: &mut gpui::Ap
     }
     if std::env::var_os("ATLAS_BRAND_FLOW_LAB").is_some() {
         brand_flow::install(view, window, cx, directory);
+        return;
+    }
+    if std::env::var_os("ATLAS_MARKETING_LAB").is_some() {
+        marketing::install(view, window, cx, directory);
         return;
     }
     if std::env::var_os("ATLAS_SETTINGS_PALETTE_LAB").is_some() {

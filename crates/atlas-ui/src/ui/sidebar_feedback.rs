@@ -4,7 +4,7 @@ use crate::{
     ui::{
         dg::motion::ActionPulse,
         icons::AtlasIcon,
-        surface::{paint_theme_icon, Slot},
+        surface::{paint_theme_icon_duotone, Slot},
     },
 };
 use gpui::{
@@ -57,7 +57,7 @@ impl RenderOnce for RecycleIcon {
                         false,
                     );
                 } else {
-                    paint_theme_icon(
+                    paint_theme_icon_duotone(
                         window,
                         cx,
                         bounds.origin,
