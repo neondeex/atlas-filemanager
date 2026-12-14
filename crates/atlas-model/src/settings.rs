@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 const fn default_thumbnail_cache_mb() -> usize {
     256
 }
@@ -172,8 +172,54 @@ pub struct Settings {
     /// when Atlas Search Service is active, with non-blocking fallback otherwise).
     #[serde(default = "default_true")]
     pub show_folder_sizes: bool,
+    /// Directory filters for the Linux search service.
+    pub search_index: SearchIndexSettings,
     /// Convert / Actions radial menu preferences.
     pub ring: RingPrefs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SearchIndexSettings {
+    pub excluded_dirs: Vec<String>,
+    pub skipped_subdirs: Vec<String>,
+}
+
+impl SearchIndexSettings {
+    pub fn is_absolute_exclusion(value: &str) -> bool {
+        let path = Path::new(value);
+        path.is_absolute()
+            && !path.components().any(|part| part == Component::ParentDir)
+            && !value.contains('\0')
+    }
+}
+
+impl Default for SearchIndexSettings {
+    fn default() -> Self {
+        Self {
+            excluded_dirs: [
+                "/proc",
+                "/sys",
+                "/dev",
+                "/run",
+                "/tmp",
+                "/var/tmp",
+                "/var/run",
+                "/var/lock",
+            ]
+            .map(str::to_owned)
+            .into(),
+            skipped_subdirs: [
+                ".git/objects",
+                "node_modules",
+                ".cache",
+                "target/debug",
+                "target/release",
+            ]
+            .map(str::to_owned)
+            .into(),
+        }
+    }
 }
 
 /// Convert / Actions ring preferences. Unknown action ids (from a newer or
@@ -303,6 +349,7 @@ impl Default for Settings {
             icon_style: IconStyle::Auto,
             native_executable_icons: true,
             show_folder_sizes: true,
+            search_index: SearchIndexSettings::default(),
             filter_sticky: false,
             thumbnail_cache_mb: default_thumbnail_cache_mb(),
             show_hidden: false,
@@ -340,6 +387,23 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_index_settings_preserve_defaults_and_explicit_empty_lists() {
+        let old: Settings = serde_json::from_str(r#"{"font_size": 13.0}"#).unwrap();
+        assert_eq!(old.search_index, SearchIndexSettings::default());
+        let edited: Settings =
+            serde_json::from_str(r#"{"search_index":{"excluded_dirs":[]}}"#).unwrap();
+        assert!(edited.search_index.excluded_dirs.is_empty());
+        assert_eq!(
+            edited.search_index.skipped_subdirs,
+            old.search_index.skipped_subdirs
+        );
+        let saved = serde_json::to_string(&edited).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.search_index, edited.search_index);
+    }
+
     #[test]
     fn scroll_margin_defaults_to_zero_and_rejects_invalid_extents() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();

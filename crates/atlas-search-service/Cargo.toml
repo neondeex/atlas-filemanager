@@ -9,6 +9,7 @@ homepage = "https://atlasnative.com"
 [dependencies]
 anyhow.workspace = true
 atlas-core = { path = "../atlas-core" }
+atlas-model = { path = "../atlas-model" }
 atlas-win-space = { path = "../atlas-win-space" }
 serde_json.workspace = true
 memmap2 = "0.9"

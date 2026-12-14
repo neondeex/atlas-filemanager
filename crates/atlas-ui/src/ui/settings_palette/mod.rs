@@ -330,6 +330,8 @@ pub(crate) struct Drill {
     /// Dropdown's own search field (choices only; pages keep the main input).
     pub input: Option<gpui::Entity<gpui_component::input::InputState>>,
     pub _input_sub: Option<gpui::Subscription>,
+    #[cfg(unix)]
+    pub index_editor: Option<render::IndexEditor>,
     /// Main-list query, restored when leaving a searchable page.
     pub outer_query: Option<String>,
     pub selected: usize,
@@ -1472,6 +1474,16 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             }),
         },
         // ── Performance ─────────────────────────────────────────────────────
+        #[cfg(unix)]
+        SettingDef {
+            id: "search-index",
+            category: Category::Performance,
+            icon: AtlasIcon::Search,
+            title: "sp_search_index",
+            desc: Some("sp_search_index_desc"),
+            keywords: "index indexer crawl excluded_dirs skipped_subdirs ignored directories",
+            control: Control::Page { searchable: false },
+        },
         SettingDef {
             id: "eco-mode",
             category: Category::Performance,

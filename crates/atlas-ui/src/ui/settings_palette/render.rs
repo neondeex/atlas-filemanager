@@ -11,7 +11,12 @@
 //! the highlighted option is previewed live (theme, icons, view, font,
 //! language) and Esc reverts it.
 
+#[cfg(unix)]
+mod indexing;
 mod shortcuts;
+
+#[cfg(unix)]
+pub(crate) use indexing::IndexEditor;
 
 use super::{
     find, Category, ChoiceOption, Control, Drill, SettingDef, SettingsUi, Slider, SETTINGS,
@@ -303,14 +308,16 @@ impl App {
             .when(!page || searchable_page, |row| {
                 row.child(icon(AtlasIcon::Search, 16.0, colors.muted))
             })
-            .child(
+            .when(!self.settings_editing_index(), |row| {
                 // Pages have nothing to search, but the input keeps keyboard focus.
-                div()
-                    .min_w(px(0.))
-                    .flex_1()
-                    .when(page && !searchable_page, |d| d.opacity(0.))
-                    .child(crate::ui::text_input::flat(&input).cleanable(true)),
-            );
+                row.child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .when(page && !searchable_page, |d| d.opacity(0.))
+                        .child(crate::ui::text_input::flat(&input).cleanable(true)),
+                )
+            });
 
         let view = cx.entity();
         // Font previews restyle the workspace, not the panel you read them in.
@@ -333,7 +340,7 @@ impl App {
             .overflow_hidden()
             .occlude()
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.theme_color_picker_open(cx) {
+                if this.theme_color_picker_open(cx) || this.settings_editing_index() {
                     return;
                 }
                 this.settings_move(-1);
@@ -341,7 +348,7 @@ impl App {
                 cx.notify();
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.theme_color_picker_open(cx) {
+                if this.theme_color_picker_open(cx) || this.settings_editing_index() {
                     return;
                 }
                 this.settings_move(1);
@@ -349,7 +356,7 @@ impl App {
                 cx.notify();
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
-                if this.theme_color_picker_open(cx) {
+                if this.theme_color_picker_open(cx) || this.settings_editing_index() {
                     return;
                 }
                 if this.settings_horizontal(-1, window, cx) {
@@ -357,7 +364,7 @@ impl App {
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
-                if this.theme_color_picker_open(cx) {
+                if this.theme_color_picker_open(cx) || this.settings_editing_index() {
                     return;
                 }
                 if this.settings_horizontal(1, window, cx) {
@@ -368,7 +375,7 @@ impl App {
                 // The deferred color popover owns text confirmation, cursor
                 // movement and slider keys while it is open. Capture handlers
                 // run before its input and must not consume those actions.
-                if this.theme_color_picker_open(cx) {
+                if this.theme_color_picker_open(cx) || this.settings_editing_index() {
                     return;
                 }
                 if !action.secondary {
@@ -376,7 +383,12 @@ impl App {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.settings_editing_index() {
+                    window.focus_next(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.theme_color_picker_open(cx) {
                     return;
                 }
@@ -384,7 +396,12 @@ impl App {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.settings_editing_index() {
+                    window.focus_prev(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.theme_color_picker_open(cx) {
                     return;
                 }
@@ -407,7 +424,10 @@ impl App {
                 if ks.key == "escape" {
                     cx.stop_propagation();
                     this.settings_escape(window, cx);
-                } else if ks.key == "backspace" && ks.modifiers.alt {
+                } else if ks.key == "backspace"
+                    && ks.modifiers.alt
+                    && !this.settings_editing_index()
+                {
                     cx.stop_propagation();
                     this.settings_reset_selected(cx);
                 }
@@ -1384,6 +1404,19 @@ impl App {
         else {
             return (div().into_any_element(), Vec::new(), None);
         };
+        #[cfg(unix)]
+        let index_editor = self
+            .settings_ui
+            .drill
+            .as_ref()
+            .and_then(|d| d.index_editor.as_ref());
+        #[cfg(not(unix))]
+        let body = self.render_theme_editor(cx);
+        #[cfg(unix)]
+        let body = match index_editor {
+            Some(editor) => self.render_index_editor(editor, colors, cx),
+            None => self.render_theme_editor(cx),
+        };
         let body = div()
             .size_full()
             .relative()
@@ -1395,7 +1428,7 @@ impl App {
                     .track_scroll(&self.settings_scroll)
                     .px_5()
                     .py_3()
-                    .child(self.render_theme_editor(cx)),
+                    .child(body),
             )
             .vertical_scrollbar(&self.settings_scroll)
             .into_any_element();
@@ -1693,10 +1726,15 @@ impl App {
         if def.id == "theme-editor" {
             self.ensure_accent_picker(window, cx);
         }
+        #[cfg(unix)]
+        let index_editor = (def.id == "search-index")
+            .then(|| IndexEditor::new(&self.state.settings.search_index, window, cx));
         self.settings_ui.drill = Some(Drill {
             setting: def.id,
             input,
             _input_sub: input_sub,
+            #[cfg(unix)]
+            index_editor,
             outer_query,
             selected,
             last_query: String::new(),
@@ -1710,6 +1748,13 @@ impl App {
             self.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         cx.notify();
+    }
+
+    fn settings_editing_index(&self) -> bool {
+        self.settings_ui
+            .drill
+            .as_ref()
+            .is_some_and(|drill| drill.setting == "search-index")
     }
 
     /// Leave the picker; `apply` commits the highlighted option, otherwise the

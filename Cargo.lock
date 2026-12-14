@@ -704,6 +704,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "atlas-core",
+ "atlas-model",
  "atlas-win-space",
  "dirs 6.0.0",
  "memmap2",

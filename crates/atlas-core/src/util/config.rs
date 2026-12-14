@@ -169,7 +169,11 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn load_settings() -> Settings {
-    read_or_default("settings.json")
+    load_settings_if_valid().unwrap_or_default()
+}
+
+pub fn load_settings_if_valid() -> Option<Settings> {
+    read_opt("settings.json")
 }
 
 pub fn save_settings(settings: &Settings) {

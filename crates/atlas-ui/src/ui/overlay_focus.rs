@@ -383,6 +383,15 @@ impl App {
         if self.command_shortcut_capture.is_some() {
             return self.overlay_focus(cx);
         }
+        #[cfg(unix)]
+        if let Some(editor) = self
+            .settings_ui
+            .drill
+            .as_ref()
+            .and_then(|d| d.index_editor.as_ref())
+        {
+            return editor.focus_handle(window, cx);
+        }
         // An open choice dropdown owns the keyboard (its own search field).
         if let Some(input) = self
             .settings_ui

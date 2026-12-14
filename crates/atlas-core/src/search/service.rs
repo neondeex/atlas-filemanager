@@ -262,6 +262,7 @@ pub fn ensure_service_started() -> bool {
 
         if let Some(exe_path) = find_search_service_exe() {
             let _ = std::process::Command::new(exe_path)
+                .env("ATLAS_CONFIG_DIR", crate::util::config::config_dir())
                 .arg("--console")
                 .spawn();
 

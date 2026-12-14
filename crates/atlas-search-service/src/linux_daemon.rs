@@ -6,6 +6,8 @@ use crate::arena_index::{ArenaTree, ROOT_PARENT_ID};
 use anyhow::Context as _;
 use atlas_core::search::catalog::{SearchBackendStatus, SearchBatch, SearchProgress};
 use atlas_core::search::service::{ServiceRequest, ServiceResponse, PROTOCOL_VERSION};
+use atlas_core::util::config;
+use atlas_model::settings::SearchIndexSettings;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -25,27 +27,6 @@ pub fn linux_socket_path() -> PathBuf {
         PathBuf::from(format!("/tmp/atlas-search-{user}.sock"))
     }
 }
-
-/// Directories that must never be indexed (virtual / kernel filesystems).
-const EXCLUDED_DIRS: &[&str] = &[
-    "/proc",
-    "/sys",
-    "/dev",
-    "/run",
-    "/tmp",
-    "/var/tmp",
-    "/var/run",
-    "/var/lock",
-];
-
-/// Subdirectory names to skip to prevent bloating the index.
-const SKIPPED_SUBDIRS: &[&str] = &[
-    ".git/objects",
-    "node_modules",
-    ".cache",
-    "target/debug",
-    "target/release",
-];
 
 pub fn run_daemon(foreground: bool) -> anyhow::Result<()> {
     let sock_path = linux_socket_path();
@@ -117,6 +98,8 @@ const FULL_REBUILD: Duration = Duration::from_secs(30 * 60);
 /// Changes are applied in batches, so a burst (an unpacked archive) re-reads each
 /// changed folder once per batch instead of once per file.
 const SETTLE: Duration = Duration::from_millis(500);
+/// Check for saved filter edits even when the filesystem is idle.
+const SETTINGS_POLL: Duration = Duration::from_secs(2);
 /// How deep below each root the crawl goes; live updates keep to the same limit.
 const MAX_DEPTH: usize = 12;
 
@@ -127,53 +110,55 @@ const MAX_DEPTH: usize = 12;
 fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &AtomicBool) {
     use notify::Watcher as _;
     let home = dirs::home_dir();
-    // Each changed path, and whether something new now has that name (created or
-    // renamed into place), so a folder replaced by another one is re-crawled.
-    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event {
-            if !matches!(event.kind, notify::EventKind::Access(_)) {
-                let new_name = matches!(
-                    event.kind,
-                    notify::EventKind::Create(_)
-                        | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                );
-                for path in event.paths {
-                    let _ = tx.send((path, new_name));
-                }
-            }
-        }
-    })
-    .map_err(|err| {
-        tracing::warn!(
-            ?err,
-            "no file watcher; the index refreshes every 30 minutes"
-        )
-    })
-    .ok();
-    // Set when fs.inotify.max_user_watches is used up; each full re-crawl tries again.
-    let watch_full = std::cell::Cell::new(false);
-    let mut watch = |dir: &Path| {
-        let (Some(watcher), Some(home)) = (watcher.as_mut(), home.as_deref()) else {
-            return;
-        };
-        if watch_full.get() || !dir.starts_with(home) {
-            return;
-        }
-        match watcher.watch(dir, notify::RecursiveMode::NonRecursive) {
-            Ok(()) => {}
-            // fs.inotify.max_user_watches is used up; the periodic rebuild still runs.
-            Err(err) if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) => {
-                tracing::warn!(dir = %dir.display(), "inotify watch limit reached; no more folders are watched until the next full re-crawl");
-                watch_full.set(true);
-            }
-            // A folder we may not read (root-owned build dirs) or one already gone: skip only it.
-            Err(err) => tracing::debug!(?err, dir = %dir.display(), "folder not watched"),
-        }
-    };
-
+    let mut settings = config::load_settings().search_index;
     let mut first = true;
     while running.load(Ordering::Relaxed) {
+        let indexer = Indexer::new(&settings, running);
+        // Each changed path, and whether something new now has that name (created or
+        // renamed into place), so a folder replaced by another one is re-crawled.
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if let Ok(event) = event {
+                    if !matches!(event.kind, notify::EventKind::Access(_)) {
+                        let new_name = matches!(
+                            event.kind,
+                            notify::EventKind::Create(_)
+                                | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                        );
+                        for path in event.paths {
+                            let _ = tx.send((path, new_name));
+                        }
+                    }
+                }
+            })
+            .map_err(|err| {
+                tracing::warn!(
+                    ?err,
+                    "no file watcher; the index refreshes every 30 minutes"
+                )
+            })
+            .ok();
+        // Set when fs.inotify.max_user_watches is used up; the next crawl gets a fresh watcher.
+        let watch_full = std::cell::Cell::new(false);
+        let mut watch = |dir: &Path| {
+            let (Some(watcher), Some(home)) = (watcher.as_mut(), home.as_deref()) else {
+                return;
+            };
+            if watch_full.get() || !dir.starts_with(home) {
+                return;
+            }
+            match watcher.watch(dir, notify::RecursiveMode::NonRecursive) {
+                Ok(()) => {}
+                // fs.inotify.max_user_watches is used up; the periodic rebuild still runs.
+                Err(err) if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) => {
+                    tracing::warn!(dir = %dir.display(), "inotify watch limit reached; no more folders are watched until the next full re-crawl");
+                    watch_full.set(true);
+                }
+                // A folder we may not read (root-owned build dirs) or one already gone: skip only it.
+                Err(err) => tracing::debug!(?err, dir = %dir.display(), "folder not watched"),
+            }
+        };
         let start = Instant::now();
         // The first crawl fills the shared index so searches see partial results;
         // later ones build a fresh index and swap it in.
@@ -182,8 +167,7 @@ fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &At
         } else {
             Arc::new(RwLock::new(ArenaTree::new()))
         };
-        watch_full.set(false);
-        build_index(&target, home.as_deref(), running, &mut watch);
+        build_index(&target, home.as_deref(), &indexer, &mut watch);
         if !first {
             let fresh = std::mem::take(&mut *target.write().unwrap_or_else(|e| e.into_inner()));
             *tree.write().unwrap_or_else(|e| e.into_inner()) = fresh;
@@ -200,7 +184,21 @@ fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &At
         }
 
         let rebuild_at = Instant::now() + FULL_REBUILD;
-        while running.load(Ordering::Relaxed) && Instant::now() < rebuild_at {
+        let mut check_settings_at = Instant::now();
+        let updated_settings = loop {
+            let now = Instant::now();
+            if !running.load(Ordering::Relaxed) || now >= rebuild_at {
+                break None;
+            }
+            if now >= check_settings_at {
+                let changed = config::load_settings_if_valid()
+                    .map(|saved| saved.search_index)
+                    .filter(|saved| saved != &settings);
+                if changed.is_some() {
+                    break changed;
+                }
+                check_settings_at = now + SETTINGS_POLL;
+            }
             let Ok(first_path) = rx.recv_timeout(Duration::from_secs(1)) else {
                 continue;
             };
@@ -214,9 +212,50 @@ fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &At
                 }
             }
             for dir in dirs {
-                refresh_dir(tree, &dir, &renamed, running, &mut watch);
+                refresh_dir(tree, &dir, &renamed, &indexer, &mut watch);
             }
+        };
+        if let Some(saved) = updated_settings {
+            settings = saved;
         }
+    }
+}
+
+struct Indexer<'a> {
+    excluded_dirs: Vec<&'a Path>,
+    skipped_subdirs: Vec<&'a str>,
+    running: &'a AtomicBool,
+}
+
+impl<'a> Indexer<'a> {
+    fn new(settings: &'a SearchIndexSettings, running: &'a AtomicBool) -> Self {
+        Self {
+            excluded_dirs: settings
+                .excluded_dirs
+                .iter()
+                .filter(|path| SearchIndexSettings::is_absolute_exclusion(path))
+                .map(Path::new)
+                .collect(),
+            skipped_subdirs: settings
+                .skipped_subdirs
+                .iter()
+                .filter(|part| !part.trim().is_empty())
+                .map(String::as_str)
+                .collect(),
+            running,
+        }
+    }
+
+    fn should_index_entry(&self, path: &Path) -> bool {
+        let text = path.to_string_lossy();
+        !self
+            .excluded_dirs
+            .iter()
+            .any(|excluded| path.starts_with(excluded))
+            && !self
+                .skipped_subdirs
+                .iter()
+                .any(|skipped| text.contains(skipped))
     }
 }
 
@@ -225,11 +264,14 @@ fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &At
 fn build_index(
     tree: &Arc<RwLock<ArenaTree>>,
     home: Option<&Path>,
-    running: &AtomicBool,
+    indexer: &Indexer,
     watch: &mut dyn FnMut(&Path),
 ) {
     for root in home.into_iter().chain([Path::new("/")]) {
-        if !running.load(Ordering::Relaxed) || !root.is_dir() {
+        if !indexer.running.load(Ordering::Relaxed)
+            || !indexer.should_index_entry(root)
+            || !root.is_dir()
+        {
             continue;
         }
         let root_id = match tree.write() {
@@ -238,7 +280,7 @@ fn build_index(
         };
         watch(root);
         let skip = (root == Path::new("/")).then_some(home).flatten();
-        index_subtree(tree, root, root_id, skip, MAX_DEPTH, running, watch);
+        index_subtree(tree, root, root_id, skip, MAX_DEPTH, indexer, watch);
     }
 }
 
@@ -250,7 +292,7 @@ fn index_subtree(
     dir_id: u32,
     skip: Option<&Path>,
     max_depth: usize,
-    running: &AtomicBool,
+    indexer: &Indexer,
     watch: &mut dyn FnMut(&Path),
 ) {
     // walkdir raises a max_depth below min_depth to min_depth, so 0 would still read one level.
@@ -262,9 +304,11 @@ fn index_subtree(
         .max_depth(max_depth)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| should_index_entry(e.path()) && skip.is_none_or(|s| e.path() != s));
+        .filter_entry(|e| {
+            indexer.should_index_entry(e.path()) && skip.is_none_or(|s| e.path() != s)
+        });
     for entry in walker {
-        if !running.load(Ordering::Relaxed) {
+        if !indexer.running.load(Ordering::Relaxed) {
             break;
         }
         let Ok(entry) = entry else { continue };
@@ -316,7 +360,7 @@ fn refresh_dir(
     tree: &Arc<RwLock<ArenaTree>>,
     dir: &Path,
     renamed: &std::collections::HashSet<PathBuf>,
-    running: &AtomicBool,
+    indexer: &Indexer,
     watch: &mut dyn FnMut(&Path),
 ) {
     let mut current = dir.to_path_buf();
@@ -344,7 +388,7 @@ fn refresh_dir(
     // Keyed by the index's (lossy) name; the real name builds paths on disk.
     let mut on_disk: std::collections::HashMap<String, OnDisk> = read
         .flatten()
-        .filter(|e| should_index_entry(&e.path()))
+        .filter(|e| indexer.should_index_entry(&e.path()))
         .filter_map(|e| {
             let is_dir = e.file_type().ok()?.is_dir();
             let (size, modified) = entry_stats(e.metadata().ok(), is_dir);
@@ -386,17 +430,9 @@ fn refresh_dir(
             t.dir_paths.insert(path.clone(), id);
             drop(t);
             watch(&path);
-            index_subtree(tree, &path, id, None, MAX_DEPTH - depth - 1, running, watch);
+            index_subtree(tree, &path, id, None, MAX_DEPTH - depth - 1, indexer, watch);
         }
     }
-}
-
-fn should_index_entry(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    !EXCLUDED_DIRS
-        .iter()
-        .any(|excluded| path.starts_with(excluded))
-        && !SKIPPED_SUBDIRS.iter().any(|skipped| text.contains(skipped))
 }
 
 fn handle_client(
@@ -548,6 +584,45 @@ mod tests {
     }
 
     #[test]
+    fn configured_filters_apply_to_crawls_and_live_updates() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!(".filter-index-test-{}", std::process::id()));
+        let excluded = base.join("private");
+        let similar = base.join("private-copy");
+        let skipped = base.join("project/build/artifacts");
+        for dir in [&excluded, &similar, &skipped] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("zeta-initial.txt"), "x").unwrap();
+        }
+
+        let tree = Arc::new(RwLock::new(ArenaTree::new()));
+        let running = AtomicBool::new(true);
+        let settings = SearchIndexSettings {
+            excluded_dirs: vec![excluded.to_str().unwrap().into()],
+            skipped_subdirs: vec!["build/artifacts".into()],
+        };
+        let indexer = Indexer::new(&settings, &running);
+        let root = tree.write().unwrap().insert_root(&base);
+        let mut watch = |_: &Path| {};
+        index_subtree(&tree, &base, root, None, MAX_DEPTH, &indexer, &mut watch);
+        assert_eq!(names(&tree, "zeta"), [similar.join("zeta-initial.txt")]);
+
+        let fresh = base.join("fresh/build/artifacts");
+        fs::create_dir_all(&fresh).unwrap();
+        fs::write(fresh.join("zeta-hidden.txt"), "x").unwrap();
+        fs::write(base.join("zeta-visible.txt"), "x").unwrap();
+        refresh_dir(&tree, &base, &Default::default(), &indexer, &mut watch);
+        assert_eq!(
+            names(&tree, "zeta"),
+            [
+                similar.join("zeta-initial.txt"),
+                base.join("zeta-visible.txt")
+            ]
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn live_updates_stop_at_the_crawl_depth() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!(".depth-index-test-{}", std::process::id()));
@@ -558,9 +633,11 @@ mod tests {
 
         let tree = Arc::new(RwLock::new(ArenaTree::new()));
         let running = AtomicBool::new(true);
+        let settings = SearchIndexSettings::default();
+        let indexer = Indexer::new(&settings, &running);
         let mut watch = |_: &Path| {};
         let root = tree.write().unwrap().insert_root(&base);
-        index_subtree(&tree, &base, root, None, MAX_DEPTH, &running, &mut watch);
+        index_subtree(&tree, &base, root, None, MAX_DEPTH, &indexer, &mut watch);
         assert!(tree.read().unwrap().dir_paths.contains_key(&deepest));
         assert!(names(&tree, "zeta").is_empty());
 
@@ -573,8 +650,8 @@ mod tests {
         fs::write(above.join("fresh/zeta-too-deep.txt"), "x").unwrap();
         fs::write(above.join("fresh/inner/zeta-too-deep.txt"), "x").unwrap();
         let none = std::collections::HashSet::new();
-        refresh_dir(&tree, &deepest, &none, &running, &mut watch);
-        refresh_dir(&tree, above, &none, &running, &mut watch);
+        refresh_dir(&tree, &deepest, &none, &indexer, &mut watch);
+        refresh_dir(&tree, above, &none, &indexer, &mut watch);
 
         assert_eq!(names(&tree, "zeta"), vec![above.join("zeta-at-limit.txt")]);
         assert!(tree
@@ -586,7 +663,7 @@ mod tests {
         // A full crawl of the same folders finds the same files.
         let full = Arc::new(RwLock::new(ArenaTree::new()));
         let root = full.write().unwrap().insert_root(&base);
-        index_subtree(&full, &base, root, None, MAX_DEPTH, &running, &mut watch);
+        index_subtree(&full, &base, root, None, MAX_DEPTH, &indexer, &mut watch);
         assert_eq!(names(&full, "zeta"), names(&tree, "zeta"));
         fs::remove_dir_all(&base).unwrap();
     }
@@ -604,10 +681,12 @@ mod tests {
 
         let tree = Arc::new(RwLock::new(ArenaTree::new()));
         let running = AtomicBool::new(true);
+        let settings = SearchIndexSettings::default();
+        let indexer = Indexer::new(&settings, &running);
         let watched = std::cell::RefCell::new(Vec::new());
         let mut watch = |p: &Path| watched.borrow_mut().push(p.to_path_buf());
         let root = tree.write().unwrap().insert_root(&base);
-        index_subtree(&tree, &base, root, None, MAX_DEPTH, &running, &mut watch);
+        index_subtree(&tree, &base, root, None, MAX_DEPTH, &indexer, &mut watch);
         assert_eq!(names(&tree, "zeta").len(), 3);
 
         fs::remove_dir_all(base.join("old")).unwrap();
@@ -622,7 +701,7 @@ mod tests {
         // exists, so it is handled through its nearest indexed ancestor.
         let none = std::collections::HashSet::new();
         for dir in [base.join("old/inner"), base.clone()] {
-            refresh_dir(&tree, &dir, &none, &running, &mut watch);
+            refresh_dir(&tree, &dir, &none, &indexer, &mut watch);
         }
 
         assert_eq!(
@@ -647,7 +726,7 @@ mod tests {
         fs::write(base.join("new/zeta-replacement.txt"), "x").unwrap();
         let renamed = std::collections::HashSet::from([base.join("new"), base.join("moved-away")]);
         watched.borrow_mut().clear();
-        refresh_dir(&tree, &base, &renamed, &running, &mut watch);
+        refresh_dir(&tree, &base, &renamed, &indexer, &mut watch);
         let found = names(&tree, "zeta");
         assert!(found.contains(&base.join("new/zeta-replacement.txt")));
         assert!(found.contains(&base.join("moved-away/deeper/zeta-fresh.txt")));
@@ -659,13 +738,13 @@ mod tests {
             base.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"odd-\xff"));
         fs::create_dir_all(odd.join("inner")).unwrap();
         fs::write(odd.join("inner/zeta-odd-old.txt"), "x").unwrap();
-        refresh_dir(&tree, &base, &none, &running, &mut watch);
+        refresh_dir(&tree, &base, &none, &indexer, &mut watch);
         assert_eq!(names(&tree, "zeta-odd").len(), 1);
         fs::rename(&odd, base.join("odd-away")).unwrap();
         fs::create_dir(&odd).unwrap();
         fs::write(odd.join("zeta-odd-new.txt"), "x").unwrap();
         let renamed = std::collections::HashSet::from([odd.clone(), base.join("odd-away")]);
-        refresh_dir(&tree, &base, &renamed, &running, &mut watch);
+        refresh_dir(&tree, &base, &renamed, &indexer, &mut watch);
         let found: Vec<String> = names(&tree, "zeta-odd")
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
