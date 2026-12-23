@@ -38,10 +38,10 @@ pub struct ToolInstallRequest {
     pub tool: ToolSpec,
 }
 
-/// Windows.Data.Pdf renders PDFs without the optional Poppler extension. Old
-/// installed document manifests must not block that fallback or download tools.
-fn native_pdf_preview(extension: &Extension, ext: &str) -> bool {
-    cfg!(windows) && extension.manifest.id == "document-previews" && ext.eq_ignore_ascii_case("pdf")
+/// Document previews became built-in in 0.1.5. A leftover `document-previews`
+/// manifest has no runnable commands, so it must not claim files or ask for tools.
+fn retired_extension(extension: &Extension) -> bool {
+    extension.manifest.id == "document-previews"
 }
 
 impl Registry {
@@ -166,7 +166,7 @@ impl Registry {
                 if !cmd.thumbnail {
                     continue;
                 }
-                if !cmd.accepts.matches(Some(ext), false) {
+                if !cmd.accepts.lists_extension(ext) {
                     continue;
                 }
                 let Some(tools) = self.required_tools(cmd) else {
@@ -182,14 +182,14 @@ impl Registry {
     /// `ext`. Returns the first match; required binaries must be present.
     pub fn previewer_for(&self, ext: &str) -> Option<CommandRef> {
         for extension in self.extensions.iter().filter(|e| e.enabled) {
-            if native_pdf_preview(extension, ext) {
+            if retired_extension(extension) {
                 continue;
             }
             for cmd in &extension.manifest.commands {
                 if !cmd.preview {
                     continue;
                 }
-                if !cmd.accepts.matches(Some(ext), false) {
+                if !cmd.accepts.lists_extension(ext) {
                     continue;
                 }
                 let Some(tools) = self.required_tools(cmd) else {
@@ -203,11 +203,11 @@ impl Registry {
 
     pub fn missing_preview_tools_for(&self, ext: &str) -> Option<(String, Vec<String>)> {
         for extension in self.extensions.iter().filter(|e| e.enabled) {
-            if native_pdf_preview(extension, ext) {
+            if retired_extension(extension) {
                 continue;
             }
             for cmd in &extension.manifest.commands {
-                if !cmd.preview || !cmd.accepts.matches(Some(ext), false) {
+                if !cmd.preview || !cmd.accepts.lists_extension(ext) {
                     continue;
                 }
                 let missing: Vec<String> = cmd
@@ -452,9 +452,8 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_pdf_does_not_require_tools_from_an_old_document_manifest() {
+    fn retired_document_manifest_claims_nothing() {
         let manifest = Manifest::parse(
             r#"
 id = "document-previews"
@@ -466,11 +465,17 @@ title = "PDF preview"
 preview = true
 accepts = { extensions = ["pdf"] }
 requires = ["atlas-test-poppler-not-installed"]
+[[commands]]
+id = "word-preview"
+title = "Word preview"
+preview = true
+accepts = { extensions = ["docx"] }
 "#,
         )
         .unwrap();
         let mut registry = registry_with(manifest);
         assert!(registry.previewer_for("pdf").is_none());
+        assert!(registry.previewer_for("docx").is_none());
         assert!(registry.missing_preview_tools_for("pdf").is_none());
         assert!(registry.missing_preview_tools_for("PDF").is_none());
         assert!(registry.missing_preview_tool_install_for("pdf").is_none());
@@ -583,6 +588,52 @@ accepts = { extensions = ["csv"] }
             .commands_for(&[(Some("csv".into()), false)])
             .is_empty());
         assert!(registry.declarative_commands().is_empty());
+    }
+
+    #[test]
+    fn accepts_any_does_not_claim_previews_or_thumbnails() {
+        let manifest = Manifest::parse(
+            r#"
+id = "wild"
+name = "Wild"
+kind = "declarative"
+
+[[commands]]
+id = "any-preview"
+title = "Any preview"
+preview = true
+requires = ["atlas-missing-tool"]
+accepts = { any = true }
+
+[[commands]]
+id = "any-thumb"
+title = "Any thumb"
+thumbnail = true
+accepts = { any = true }
+
+[[commands]]
+id = "csv-preview"
+title = "CSV preview"
+preview = true
+accepts = { any = true, extensions = ["csv"] }
+
+[[commands]]
+id = "any-menu"
+title = "Any menu"
+accepts = { any = true }
+"#,
+        )
+        .unwrap();
+        let registry = registry_with(manifest);
+
+        assert!(registry.previewer_for("txt").is_none());
+        assert!(registry.missing_preview_tools_for("txt").is_none());
+        assert!(registry.thumbnailer_for("txt").is_none());
+        assert_eq!(
+            registry.previewer_for("csv").unwrap().command.id,
+            "csv-preview"
+        );
+        assert_eq!(registry.commands_for(&[(None, false)]).len(), 1);
     }
 
     #[test]
