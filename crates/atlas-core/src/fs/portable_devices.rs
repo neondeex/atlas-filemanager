@@ -10,7 +10,7 @@ use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Devices::PortableDevices::*;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IStream, CLSCTX_INPROC_SERVER,
     COINIT_MULTITHREADED, STGM_READ,
 };
 
@@ -237,8 +237,8 @@ impl Session {
             !destination.try_exists()?,
             "A file with this name already exists"
         );
-        let stream = unsafe {
-            let resources = self.content.Transfer()?;
+        let resources = unsafe { self.content.Transfer()? };
+        let (stream, optimal_size) = unsafe {
             let mut optimal_size = 0;
             let mut stream = None;
             resources.GetStream(
@@ -253,31 +253,40 @@ impl Session {
                 optimal_size,
             )
         };
-        let (stream, optimal_size) = stream;
-        let mut buffer = vec![0u8; optimal_size.clamp(16 * 1024, 1024 * 1024) as usize];
-        let mut output = tempfile::NamedTempFile::new_in(directory)?;
-        loop {
-            let mut read = 0;
-            unsafe {
-                stream
-                    .Read(
-                        buffer.as_mut_ptr().cast(),
-                        buffer.len() as u32,
-                        Some(&mut read),
-                    )
-                    .ok()?
-            };
-            if read == 0 {
-                break;
-            }
-            output.write_all(&buffer[..read as usize])?;
-        }
-        output.flush()?;
-        output
-            .persist_noclobber(&destination)
-            .map_err(|err| err.error)?;
+        write_stream(&stream, optimal_size, directory, &destination)?;
         Ok(destination)
     }
+}
+
+fn write_stream(
+    stream: &IStream,
+    optimal_size: u32,
+    directory: &Path,
+    destination: &Path,
+) -> Result<()> {
+    let mut buffer = vec![0u8; optimal_size.clamp(16 * 1024, 1024 * 1024) as usize];
+    let mut output = tempfile::NamedTempFile::new_in(directory)?;
+    loop {
+        let mut read = 0;
+        unsafe {
+            stream
+                .Read(
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    Some(&mut read),
+                )
+                .ok()?
+        };
+        if read == 0 {
+            break;
+        }
+        output.write_all(&buffer[..read as usize])?;
+    }
+    output.flush()?;
+    output
+        .persist_noclobber(destination)
+        .map_err(|err| err.error)?;
+    Ok(())
 }
 
 fn read_string(
@@ -292,5 +301,29 @@ fn read_string(
         let result = value.to_string();
         CoTaskMemFree(Some(value.0.cast()));
         result.ok().filter(|name| !name.trim().is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+
+    #[test]
+    fn copies_the_stream_without_overwriting_an_existing_destination() -> Result<()> {
+        let _apartment = Apartment::new()?;
+        let directory = tempfile::tempdir()?;
+        let destination = directory.path().join("photo.jpg");
+        // Include a partial final read after multiple full buffers.
+        let bytes = vec![0x5a; 50_001];
+        let stream = unsafe { SHCreateMemStream(Some(&bytes)) }.context("creating test stream")?;
+        write_stream(&stream, 16 * 1024, directory.path(), &destination)?;
+        assert_eq!(std::fs::read(&destination)?, bytes);
+
+        let other = unsafe { SHCreateMemStream(Some(&[0x63])) }.context("creating test stream")?;
+        assert!(write_stream(&other, 16 * 1024, directory.path(), &destination).is_err());
+        assert_eq!(std::fs::read(&destination)?, bytes);
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        Ok(())
     }
 }

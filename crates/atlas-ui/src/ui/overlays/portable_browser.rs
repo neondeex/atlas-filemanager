@@ -227,7 +227,16 @@ impl App {
                         return row.child(
                             Button::new(("portable-folder", index))
                                 .ghost()
-                                .label(entry.name.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .tooltip(entry.name.clone())
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_left()
+                                        .child(entry.name.clone()),
+                                )
                                 .disabled(busy)
                                 .on_click(move |_, _, cx| {
                                     let _ = app.update(cx, |app, cx| {
