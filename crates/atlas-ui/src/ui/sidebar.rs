@@ -304,6 +304,8 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
             .map(|image| image.id)
             .hash(&mut hasher);
     }
+    #[cfg(windows)]
+    atlas_core::fs::portable_devices::cached_devices().hash(&mut hasher);
     for remote in &state.cloud.remotes {
         use atlas_model::cloud_model::RemoteStatus;
         remote.id.hash(&mut hasher);
@@ -2816,6 +2818,10 @@ fn render_collapsed_sections(
                     .collect();
 
                 let has_items = !drives.is_empty() || !removable.is_empty();
+                #[cfg(windows)]
+                let portable = atlas_core::fs::portable_devices::cached_devices();
+                #[cfg(windows)]
+                let has_items = has_items || !portable.is_empty();
                 if has_items && before {
                     col = col.child(collapsed_divider());
                 }
@@ -2833,6 +2839,11 @@ fn render_collapsed_sections(
                             .map_or(false, |mp| c == mp.as_path())
                     });
                     col = col.child(collapsed_removable_device_row(device, app, style, active));
+                    section_has_items = true;
+                }
+                #[cfg(windows)]
+                for (index, device) in portable.into_iter().enumerate() {
+                    col = col.child(portable_device_row(index, device, app, style, true));
                     section_has_items = true;
                 }
             }
@@ -3712,7 +3723,12 @@ fn render_section_body(
                 })
                 .collect();
 
-            if drives.is_empty() && removable.is_empty() {
+            let empty = drives.is_empty() && removable.is_empty();
+            #[cfg(windows)]
+            let portable = atlas_core::fs::portable_devices::cached_devices();
+            #[cfg(windows)]
+            let empty = empty && portable.is_empty();
+            if empty {
                 col = col.child(empty_row(
                     rust_i18n::t!("sidebar_no_drives").to_string(),
                     muted,
@@ -3731,6 +3747,10 @@ fn render_section_body(
                             .map_or(false, |mp| c == mp.as_path())
                     });
                     col = col.child(removable_device_row(device, app, style, active));
+                }
+                #[cfg(windows)]
+                for (index, device) in portable.into_iter().enumerate() {
+                    col = col.child(portable_device_row(index, device, app, style, false));
                 }
             }
         }
@@ -4571,6 +4591,45 @@ pub(crate) fn sidebar_label(kind: &SectionKind) -> String {
 
 pub(crate) fn linux_root_label(path: &std::path::Path) -> String {
     atlas_core::fs::paths::wsl_distro_name(path).unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(windows)]
+fn portable_device_row(
+    index: usize,
+    device: atlas_core::fs::portable_devices::Device,
+    app: &Entity<AtlasApp>,
+    style: SidebarStyle,
+    collapsed: bool,
+) -> impl IntoElement {
+    let app = app.clone();
+    let label = device.name.clone();
+    h_flex()
+        .id(("portable-device", index))
+        .block_mouse_except_scroll()
+        .w_full()
+        .h(crate::ui::rem_px(32.))
+        .items_center()
+        .rounded(px(7.))
+        .cursor_pointer()
+        .hover(move |row| row.bg(style.hover))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .when(collapsed, |row| row.justify_center())
+        .when(!collapsed, |row| row.px_2().gap_2())
+        .child(duotone_icon(AtlasIcon::Usb, 16., style.fg))
+        .when(!collapsed, |row| {
+            row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(style.fg)
+                    .child(device.name.clone()),
+            )
+        })
+        .on_click(move |_, _, cx| {
+            app.update(cx, |app, cx| app.browse_portable_device(device.clone(), cx));
+        })
 }
 
 fn empty_row(label: String, muted: Hsla) -> impl IntoElement {

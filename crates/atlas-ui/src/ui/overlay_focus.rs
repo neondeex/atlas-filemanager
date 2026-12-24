@@ -71,6 +71,10 @@ impl App {
     /// window or cx required. Used by both `modal_overlay_active` and
     /// `overlay_focus_target` so they can never desync.
     pub(crate) fn active_claim(&self) -> Option<OverlayClaim> {
+        #[cfg(windows)]
+        if self.portable_browser.is_some() {
+            return Some(OverlayClaim::TextlessModal);
+        }
         if self.vault.is_some() {
             return Some(OverlayClaim::Vault);
         }
@@ -165,6 +169,10 @@ impl App {
     /// Decide which focus handle should own the keyboard this frame and move focus
     /// to it (only when not already focused, to avoid fighting the cursor).
     pub(crate) fn sync_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.portable_browser.is_some() && self.overlay_focus(cx).contains_focused(window, cx) {
+            return;
+        }
         // The color picker is a deferred popover. Reclaiming the settings search
         // input each render steals its hex input and interrupts slider drags.
         if matches!(self.active_claim(), Some(OverlayClaim::Settings))
