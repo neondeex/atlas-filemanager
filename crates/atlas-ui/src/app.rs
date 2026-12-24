@@ -37,6 +37,8 @@ pub struct App {
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) vault_mount: Option<atlas_core::vault::mount::Mounted>,
     pub(crate) converter: Option<crate::ui::converter::Session>,
+    #[cfg(windows)]
+    pub(crate) portable_browser: Option<crate::ui::overlays::portable_browser::Browser>,
     pub(crate) cleanup_panel: Option<Entity<crate::ui::cleanup::CleanupPanel>>,
     pub(crate) mounted_volumes: Vec<(PathBuf, u32)>,
     pub(crate) preview_delay: crate::ui::preview_delay::PreviewDelay,
