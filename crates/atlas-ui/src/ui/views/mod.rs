@@ -277,7 +277,7 @@ pub(super) type EntryTooltip = (
 pub(super) fn hover_tooltip_overlay(
     scope: &'static str,
     pane_id: TabId,
-    target: usize,
+    target: impl std::fmt::Display,
     data: EntryTooltip,
 ) -> gpui::AnyElement {
     let (name, path, is_dir, size, modified) = data;
@@ -299,6 +299,8 @@ pub(super) fn hover_tooltip_overlay(
                 cx,
             )
         })
+        // The movement that brought up this overlay came before it.
+        .tooltip_at_rest()
         .into_any_element()
 }
 
@@ -435,5 +437,46 @@ impl App {
                 },
             ),
         }
+    }
+}
+
+#[cfg(all(test, feature = "ui-lab"))]
+mod hover_tooltip_tests {
+    use super::*;
+    use gpui::{point, px, Context, Modifiers, Render, VisualTestContext};
+
+    /// A pane that shows the overlay once the pointer has entered it.
+    struct Pane {
+        hovered: bool,
+    }
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pane = atlas_model::layout_tree::TileId(1);
+            let data = ("a.txt".into(), "/a.txt".into(), false, None, None);
+            gpui::div()
+                .size_full()
+                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                    this.hovered = true;
+                    cx.notify();
+                }))
+                .children(
+                    self.hovered
+                        .then(|| hover_tooltip_overlay("test", pane, 0, data)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn the_card_appears_for_a_pointer_that_stops_at_once(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|_, _| Pane { hovered: false });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-hover-card").is_none());
+        cx.executor().advance_clock(gpui::tooltip_show_delay());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-hover-card").is_some());
     }
 }

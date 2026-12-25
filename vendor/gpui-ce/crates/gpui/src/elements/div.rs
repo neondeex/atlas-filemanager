@@ -838,6 +838,12 @@ impl Interactivity {
         self.tooltip_show_delay = Some(delay);
     }
 
+    /// Also show the tooltip when this element first appears under a pointer at rest.
+    /// The imperative API equivalent to [`StatefulInteractiveElement::tooltip_at_rest`].
+    pub fn tooltip_at_rest(&mut self) {
+        self.tooltip_at_rest = true;
+    }
+
     /// Block the mouse from all interactions with elements behind this element's hitbox. Typically
     /// `block_mouse_except_scroll` should be preferred.
     ///
@@ -1943,6 +1949,17 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Also show the tooltip when this element first appears under a pointer at rest.
+    /// Without this, a tooltip only starts on a pointer movement over its element.
+    /// The fluent API equivalent to [`Interactivity::tooltip_at_rest`].
+    fn tooltip_at_rest(mut self) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().tooltip_at_rest();
+        self
+    }
+
     /// Bind the given callback to execute before the element's prepaint.
     /// The fluent API equivalent to [`Interactivity::on_prepaint`].
     ///
@@ -2549,6 +2566,7 @@ pub struct Interactivity {
     pub(crate) hover_listeners: Vec<HoverListener>,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
     pub(crate) tooltip_show_delay: Option<Duration>,
+    pub(crate) tooltip_at_rest: bool,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
     pub(crate) tab_index: Option<isize>,
@@ -3658,6 +3676,7 @@ impl Interactivity {
             }
 
             if let Some(tooltip_builder) = self.tooltip_builder.take() {
+                let first_paint = element_state.active_tooltip.is_none();
                 let active_tooltip = element_state
                     .active_tooltip
                     .get_or_insert_with(Default::default)
@@ -3668,11 +3687,11 @@ impl Interactivity {
                     .clone();
 
                 let tooltip_is_hoverable = tooltip_builder.hoverable;
-                let build_tooltip = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let build_tooltip: Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>> = Rc::new(move |window: &mut Window, cx: &mut App| {
                     Some(((tooltip_builder.build)(window, cx), tooltip_is_hoverable))
                 });
                 // Use bounds instead of testing hitbox since this is called during prepaint.
-                let check_is_hovered_during_prepaint = Rc::new({
+                let check_is_hovered_during_prepaint: Rc<dyn Fn(&Window) -> bool> = Rc::new({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let source_bounds = hitbox.bounds;
                     move |window: &Window| {
@@ -3681,12 +3700,26 @@ impl Interactivity {
                             && source_bounds.contains(&window.mouse_position())
                     }
                 });
-                let check_is_hovered = Rc::new({
+                let check_is_hovered: Rc<dyn Fn(&Window) -> bool> = Rc::new({
                     let hitbox = hitbox.clone();
                     move |window: &Window| {
                         pending_mouse_down.borrow().is_none() && hitbox.is_hovered(window)
                     }
                 });
+                if self.tooltip_at_rest && first_paint {
+                    handle_tooltip_mouse_move(
+                        &active_tooltip,
+                        &build_tooltip,
+                        &check_is_hovered,
+                        &check_is_hovered_during_prepaint,
+                        self.tooltip_id,
+                        window.current_view(),
+                        DispatchPhase::Bubble,
+                        self.tooltip_show_delay.unwrap_or_else(tooltip_show_delay),
+                        window,
+                        cx,
+                    );
+                }
                 register_tooltip_mouse_handlers(
                     &active_tooltip,
                     self.tooltip_id,

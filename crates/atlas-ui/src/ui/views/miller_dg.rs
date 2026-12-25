@@ -1329,9 +1329,8 @@ impl Element for MillerDgElement {
                 return;
             }
             move_view.update(cx, |this, cx| {
-                // The tooltip belongs to the whole scroll body, so it is built
-                // once per visit and would keep the first file shown. Dismiss
-                // it whenever the row under the pointer changes, as List does (#81).
+                // Clears button tooltips only; the item card is keyed per row
+                // by `hover_tooltip_overlay`.
                 let row = hovered
                     .then(|| this.miller_row_at(pane_id, ev.position))
                     .flatten()
@@ -1890,13 +1889,7 @@ impl App {
         }
 
         // Hover tooltip for currently hovered row
-        let mut hovered_entry: Option<(
-            String,
-            PathBuf,
-            bool,
-            Option<u64>,
-            Option<std::time::SystemTime>,
-        )> = None;
+        let mut hovered_entry = None;
         let mouse_pos = window.mouse_position();
         if let Some(ts) = self.state.tab_states.get(&pane_id) {
             for ci in 0..ts.miller.columns.len() {
@@ -1908,13 +1901,14 @@ impl App {
                             for (idx, row_b) in rows {
                                 if row_b.contains(&mouse_pos) {
                                     if let Some(e) = ts.miller.columns[ci].entries.get(idx) {
-                                        hovered_entry = Some((
+                                        let data = (
                                             e.name.to_string(),
                                             e.path(),
                                             matches!(e.kind(), FileKind::Dir),
                                             e.size(),
                                             e.modified,
-                                        ));
+                                        );
+                                        hovered_entry = Some((ci, idx, data));
                                     }
                                     break;
                                 }
@@ -1925,6 +1919,20 @@ impl App {
                 }
             }
         }
+
+        // Keyed per row: on the scroll body itself the card is built once and
+        // keeps showing the first item hovered (#81).
+        let tooltip_overlay =
+            hovered_entry
+                .filter(|_| self.ctx_menu.is_none())
+                .map(|(column, row, data)| {
+                    crate::ui::views::hover_tooltip_overlay(
+                        "miller",
+                        pane_id,
+                        format_args!("{column}-{row}"),
+                        data,
+                    )
+                });
 
         let horizontal = window
             .use_keyed_state(
@@ -1993,22 +2001,6 @@ impl App {
             .size_full()
             .overflow_x_scroll()
             .track_scroll(&horizontal)
-            .when_some(
-                hovered_entry.filter(|_| self.ctx_menu.is_none()),
-                |el, (name, path, is_dir, size, modified)| {
-                    el.tooltip(move |window, cx| {
-                        crate::ui::tooltips::entry_hover_tooltip(
-                            name.clone(),
-                            path.clone(),
-                            is_dir,
-                            size,
-                            modified,
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
             .child(
                 div()
                     .w(px(total_w))
@@ -2028,6 +2020,7 @@ impl App {
             .on_prepaint_child(pane_bounds_recorder(pane_id, &view))
             .child(body_container)
             .child(reveal_layer)
+            .children(tooltip_overlay)
             // Without it, the first columns were only reachable by trackpad or
             // Shift+wheel once many were open (#72).
             .horizontal_scrollbar(&horizontal);

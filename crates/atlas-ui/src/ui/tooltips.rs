@@ -77,7 +77,9 @@ impl EntryHoverTooltip {
 
 impl Render for EntryHoverTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().children(self.content.clone())
+        div()
+            .debug_selector(|| "entry-hover-card".into())
+            .children(self.content.clone())
     }
 }
 

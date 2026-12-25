@@ -1236,7 +1236,9 @@ impl App {
             .on_file_drag_list(view.clone(), pane_id)
             .into_any_element();
 
-        let tooltip_data = self
+        // Keyed per item: on the scroll body itself the card is built once and
+        // keeps showing the first item hovered.
+        let tooltip_overlay = self
             .list_hover
             .filter(|_| self.ctx_menu.is_none())
             .filter(|(hover_pane, _)| *hover_pane == pane_id)
@@ -1246,13 +1248,14 @@ impl App {
                     .get(&pane_id)
                     .and_then(|ts| ts.entries.get(entry_idx))
                     .map(|entry| {
-                        (
+                        let data = (
                             entry.name.to_string(),
                             entry.path(),
                             matches!(entry.kind(), FileKind::Dir),
                             entry.size(),
                             entry.modified,
-                        )
+                        );
+                        crate::ui::views::hover_tooltip_overlay("list", pane_id, entry_idx, data)
                     })
             });
 
@@ -1299,19 +1302,6 @@ impl App {
                             ctrl_scroll(ev, pane_id, &scroll_view, window, cx);
                         }
                     })
-                    .when_some(tooltip_data, |el, (name, path, is_dir, size, modified)| {
-                        el.tooltip(move |window, cx| {
-                            crate::ui::tooltips::entry_hover_tooltip(
-                                name.clone(),
-                                path.clone(),
-                                is_dir,
-                                size,
-                                modified,
-                                window,
-                                cx,
-                            )
-                        })
-                    })
                     .child(
                         div()
                             .w(px(content_w + overscroll_margin))
@@ -1323,6 +1313,7 @@ impl App {
                             .children(group_overlays),
                     ),
             )
+            .children(tooltip_overlay)
             .horizontal_scrollbar(&base_scroll)
             .into_any_element();
 

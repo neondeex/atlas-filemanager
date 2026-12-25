@@ -5,6 +5,11 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Grid, List and Columns views: moving the pointer straight from one item to the next no longer leaves the first item's hover details on screen; the card closes and reopens for the new item (#81).
+- The card with a file's details also appears when the pointer lands on the file and stops at once, not only after it moves again.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added
