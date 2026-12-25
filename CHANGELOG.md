@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- ZIP: non-English file names in archives without the UTF-8 flag are readable. Names stored as UTF-8 (macOS) work everywhere; on Windows other names use the system's code page, as in File Explorer.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added
