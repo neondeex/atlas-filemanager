@@ -1675,48 +1675,50 @@ impl App {
                                 .into_owned(),
                         );
                     }
-                    if !report.completed.is_empty() {
-                        if matches!(
+                    if !report.completed.is_empty()
+                        && matches!(
                             origin,
                             atlas_model::ops::TransferOrigin::DndInternal
                                 | atlas_model::ops::TransferOrigin::DndExternal
-                        ) {
-                            let sources = report
-                                .completed
-                                .iter()
-                                .map(|(src, _)| src.clone())
-                                .collect::<Vec<_>>();
-                            self.consume_completed_staged_paths(&sources);
+                        )
+                    {
+                        let sources = report
+                            .completed
+                            .iter()
+                            .map(|(src, _)| src.clone())
+                            .collect::<Vec<_>>();
+                        self.consume_completed_staged_paths(&sources);
+                    }
+                    // Tags follow files moved within the app (real pairs, so this
+                    // survives conflict renames). A folder that could only partly be
+                    // merged is not complete, but some of its items did move.
+                    if kind == atlas_model::ops::TransferKind::Move {
+                        for (old, new) in report.moved() {
+                            let _ =
+                                self.tag_db_tx
+                                    .send(atlas_core::fs::tag_db::TagDbCmd::RenamePath {
+                                        old: old.clone(),
+                                        new: new.clone(),
+                                    });
                         }
-                        // Tags follow files moved within the app (real pairs,
-                        // so this survives conflict renames).
-                        if kind == atlas_model::ops::TransferKind::Move {
-                            for (src, dst) in &report.completed {
-                                let _ = self.tag_db_tx.send(
-                                    atlas_core::fs::tag_db::TagDbCmd::RenamePath {
-                                        old: src.clone(),
-                                        new: dst.clone(),
-                                    },
-                                );
+                    }
+                    // Undo records what actually happened; undo/redo runs don't
+                    // re-record themselves.
+                    if !(report.created.is_empty() && report.emptied.is_empty())
+                        && origin != atlas_model::ops::TransferOrigin::Undo
+                    {
+                        let pairs = report.created;
+                        self.state.ops.undo_stack.push(match kind {
+                            atlas_model::ops::TransferKind::Move => {
+                                atlas_model::undo::UndoEntry::Move {
+                                    pairs,
+                                    emptied: report.emptied,
+                                }
                             }
-                        }
-                        // Undo records what actually happened; undo/redo runs
-                        // don't re-record themselves.
-                        if origin != atlas_model::ops::TransferOrigin::Undo {
-                            let entry = match kind {
-                                atlas_model::ops::TransferKind::Move => {
-                                    atlas_model::undo::UndoEntry::Move {
-                                        pairs: report.completed.clone(),
-                                    }
-                                }
-                                atlas_model::ops::TransferKind::Copy => {
-                                    atlas_model::undo::UndoEntry::Copy {
-                                        pairs: report.completed.clone(),
-                                    }
-                                }
-                            };
-                            self.state.ops.undo_stack.push(entry);
-                        }
+                            atlas_model::ops::TransferKind::Copy => {
+                                atlas_model::undo::UndoEntry::Copy { pairs }
+                            }
+                        });
                     }
                     self.refresh_tabs(affected_tabs);
                     info.notify_all = true;

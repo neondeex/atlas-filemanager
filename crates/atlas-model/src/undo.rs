@@ -3,9 +3,11 @@ use std::path::PathBuf;
 
 pub enum UndoEntry {
     /// Exact (source, destination) pairs as executed — survives conflict
-    /// renames, where the destination name differs from the source name.
+    /// renames, where the destination name differs from the source name. `emptied`
+    /// lists the source folders that were removed because a merge emptied them.
     Move {
         pairs: Vec<(PathBuf, PathBuf)>,
+        emptied: Vec<PathBuf>,
     },
     /// Exact (source, destination) pairs of a copy; undo trashes the
     /// destinations, redo copies again.

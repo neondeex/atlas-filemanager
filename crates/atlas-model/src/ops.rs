@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -165,14 +165,36 @@ impl std::fmt::Display for OpError {
     }
 }
 
-/// Outcome of an executed transfer. `completed` holds the *real* src→dst pairs
-/// (post conflict-resolution), which is what undo records.
+/// Outcome of an executed transfer. Pairs are the *real* src→dst paths (post
+/// conflict-resolution).
 #[derive(Debug, Clone, Default)]
 pub struct TransferReport {
+    /// Requested items that were transferred completely.
     pub completed: Vec<(PathBuf, PathBuf)>,
+    /// What was added at the destination, which is what undo records. Differs from
+    /// `completed` for a folder merged into an existing one: that folder held other
+    /// items before, so only the added ones are listed.
+    pub created: Vec<(PathBuf, PathBuf)>,
+    /// Source folders that a merge left empty and removed; undo puts them back.
+    pub emptied: Vec<PathBuf>,
     pub skipped: Vec<PathBuf>,
     pub errors: Vec<OpError>,
     pub cancelled: bool,
+}
+
+impl TransferReport {
+    /// Every path that changed in a move, without items below another listed one.
+    pub fn moved(&self) -> impl Iterator<Item = &(PathBuf, PathBuf)> {
+        let complete: HashSet<&Path> = self
+            .completed
+            .iter()
+            .map(|(src, _)| src.as_path())
+            .collect();
+        let below = move |src: &Path| src.ancestors().any(|path| complete.contains(path));
+        self.completed
+            .iter()
+            .chain(self.created.iter().filter(move |(src, _)| !below(src)))
+    }
 }
 
 pub struct OpState {
@@ -232,5 +254,33 @@ impl OperationManager {
             },
         );
         (op_id, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moved_items_are_listed_once_and_include_those_of_an_unfinished_merge() {
+        let pair = |src: &str, dst: &str| (PathBuf::from(src), PathBuf::from(dst));
+        let report = TransferReport {
+            completed: vec![pair("/a/full", "/b/full"), pair("/a/x.txt", "/b/x (1).txt")],
+            created: vec![
+                pair("/a/full/1.txt", "/b/full/1.txt"),
+                pair("/a/x.txt", "/b/x (1).txt"),
+                pair("/a/partly/2.txt", "/b/partly/2.txt"),
+            ],
+            ..TransferReport::default()
+        };
+        let moved: Vec<_> = report.moved().cloned().collect();
+        assert_eq!(
+            moved,
+            [
+                pair("/a/full", "/b/full"),
+                pair("/a/x.txt", "/b/x (1).txt"),
+                pair("/a/partly/2.txt", "/b/partly/2.txt"),
+            ]
+        );
     }
 }

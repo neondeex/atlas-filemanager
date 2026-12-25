@@ -1,5 +1,5 @@
 use crate::app::App;
-use atlas_core::fs::transfer::{self, TransferPair};
+use atlas_core::fs::transfer::{self, EmptiedFolders, TransferPair};
 use atlas_model::layout_tree::{Tile, TileId};
 use atlas_model::ops::{
     ConflictPolicy, Resolution, TransferConflictState, TransferKind, TransferOrigin,
@@ -807,22 +807,30 @@ impl App {
         kind: TransferKind,
         origin: TransferOrigin,
     ) {
+        self.spawn_transfer_with(pairs, EmptiedFolders::None, kind, origin);
+    }
+
+    fn spawn_transfer_with(
+        &mut self,
+        pairs: Vec<TransferPair>,
+        folders: EmptiedFolders,
+        kind: TransferKind,
+        origin: TransferOrigin,
+    ) {
         // A cut is consumed by its paste even if everything else fails later.
         if origin == TransferOrigin::Paste && kind == TransferKind::Move {
             self.state.ops.clipboard = None;
             #[cfg(windows)]
             crate::dnd::windows::ole_clipboard::clear();
         }
-        if pairs.is_empty() {
+        if pairs.is_empty() && folders.paths().is_empty() {
             return;
         }
         let affected: std::collections::HashSet<_> = pairs
             .iter()
-            .flat_map(|p| {
-                let mut tabs = self.affected_tabs_for_path(&p.src);
-                tabs.extend(self.affected_tabs_for_path(&p.dst));
-                tabs
-            })
+            .flat_map(|pair| [&pair.src, &pair.dst])
+            .chain(folders.paths())
+            .flat_map(|path| self.affected_tabs_for_path(path))
             .collect();
         let label = match kind {
             TransferKind::Copy => rust_i18n::t!("op_copying").to_string(),
@@ -845,16 +853,21 @@ impl App {
         self.rt.spawn(async move {
             #[cfg(windows)]
             crate::shell_file_operation::transfer_with_fallback(
-                pairs, kind, origin, op_id, tx, cancel, affected, owner,
+                pairs, folders, kind, origin, op_id, tx, cancel, affected, owner,
             )
             .await;
             #[cfg(not(windows))]
-            transfer::execute(pairs, kind, origin, op_id, tx, cancel, affected).await;
+            transfer::execute(pairs, folders, kind, origin, op_id, tx, cancel, affected).await;
         });
     }
 
     /// Re-run exact pairs (undo/redo): no conflict dialog, rename on collision.
-    fn spawn_transfer_exact(&mut self, pairs: Vec<(PathBuf, PathBuf)>, kind: TransferKind) {
+    fn spawn_transfer_exact(
+        &mut self,
+        pairs: Vec<(PathBuf, PathBuf)>,
+        folders: EmptiedFolders,
+        kind: TransferKind,
+    ) {
         let pairs = pairs
             .into_iter()
             .map(|(src, dst)| TransferPair {
@@ -863,7 +876,7 @@ impl App {
                 on_conflict: Resolution::Rename,
             })
             .collect();
-        self.spawn_transfer(pairs, kind, TransferOrigin::Undo);
+        self.spawn_transfer_with(pairs, folders, kind, TransferOrigin::Undo);
     }
 
     // -----------------------------------------------------------------------
@@ -1490,10 +1503,11 @@ impl App {
                         atlas_core::fs::ops::rename_file(to, from, op_id, tx, affected).await;
                     });
                 }
-                UndoEntry::Move { pairs } => {
+                UndoEntry::Move { pairs, emptied } => {
                     // Reverse each executed pair exactly: dst goes back to src.
                     let rev = pairs.iter().map(|(src, dst)| (dst.clone(), src.clone()));
-                    self.spawn_transfer_exact(rev.collect(), TransferKind::Move);
+                    let folders = EmptiedFolders::Restore(emptied.clone());
+                    self.spawn_transfer_exact(rev.collect(), folders, TransferKind::Move);
                 }
                 UndoEntry::Copy { pairs } => {
                     let created: Vec<PathBuf> = pairs.iter().map(|(_, dst)| dst.clone()).collect();
@@ -1540,11 +1554,16 @@ impl App {
     pub(crate) fn redo(&mut self) {
         if let Some(entry) = self.state.ops.undo_stack.redo.pop_back() {
             match &entry {
-                UndoEntry::Move { pairs } => {
-                    self.spawn_transfer_exact(pairs.clone(), TransferKind::Move);
+                UndoEntry::Move { pairs, emptied } => {
+                    let folders = EmptiedFolders::Remove(emptied.clone());
+                    self.spawn_transfer_exact(pairs.clone(), folders, TransferKind::Move);
                 }
                 UndoEntry::Copy { pairs } => {
-                    self.spawn_transfer_exact(pairs.clone(), TransferKind::Copy);
+                    self.spawn_transfer_exact(
+                        pairs.clone(),
+                        EmptiedFolders::None,
+                        TransferKind::Copy,
+                    );
                 }
                 UndoEntry::Rename { from, to } => {
                     let op_id = self.state.next_op_id();

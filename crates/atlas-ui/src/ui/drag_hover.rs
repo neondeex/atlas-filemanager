@@ -2038,6 +2038,7 @@ mod tests {
             let (tx, rx) = flume::unbounded();
             runtime.block_on(transfer::execute(
                 built.pairs,
+                transfer::EmptiedFolders::None,
                 kind,
                 request.origin,
                 1,
@@ -2081,6 +2082,7 @@ mod tests {
             let (tx, rx) = flume::unbounded();
             runtime.block_on(transfer::execute(
                 pairs.pairs,
+                transfer::EmptiedFolders::None,
                 kind,
                 request.origin,
                 2,

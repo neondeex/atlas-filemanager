@@ -1,4 +1,4 @@
-use atlas_core::fs::transfer::{execute, TransferPair};
+use atlas_core::fs::transfer::{execute, EmptiedFolders, TransferPair};
 use atlas_model::app_state::BgResult;
 use atlas_model::ops::{Resolution, TransferKind, TransferOrigin};
 use std::fs::{self, File};
@@ -34,6 +34,7 @@ async fn copy_once(src: PathBuf, dst: PathBuf, id: u64) -> Duration {
             dst,
             on_conflict: Resolution::Rename,
         }],
+        EmptiedFolders::None,
         TransferKind::Copy,
         TransferOrigin::Menu,
         id,

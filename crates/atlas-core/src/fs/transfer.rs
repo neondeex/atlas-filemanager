@@ -338,6 +338,27 @@ pub struct TransferPair {
     pub on_conflict: Resolution,
 }
 
+/// What to do with the folders of [`TransferReport::emptied`] when their merge is
+/// undone or done again.
+#[derive(Debug, Clone, Default)]
+pub enum EmptiedFolders {
+    #[default]
+    None,
+    /// Create them before the items go back.
+    Restore(Vec<PathBuf>),
+    /// Remove them after the items left, as far as they are empty.
+    Remove(Vec<PathBuf>),
+}
+
+impl EmptiedFolders {
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::None => &[],
+            Self::Restore(paths) | Self::Remove(paths) => paths,
+        }
+    }
+}
+
 pub struct BuildOutcome {
     pub pairs: Vec<TransferPair>,
     pub skipped: Vec<PathBuf>,
@@ -407,6 +428,10 @@ struct TransferCtx {
     last_progress: Instant,
     cancel: Arc<AtomicBool>,
     errors: Vec<OpError>,
+    /// See [`TransferReport::created`].
+    created: Vec<(PathBuf, PathBuf)>,
+    /// See [`TransferReport::emptied`].
+    emptied: Vec<PathBuf>,
     started_at: Instant,
 }
 
@@ -928,11 +953,130 @@ async fn copy_recursive(src: &Path, dst: &Path, ctx: &mut TransferCtx) -> FileOu
     }
 }
 
+/// Copy or move one item to a destination that does not exist yet.
+async fn transfer_item(
+    src: &Path,
+    dst: &Path,
+    kind: TransferKind,
+    ctx: &mut TransferCtx,
+) -> FileOutcome {
+    let errors_before = ctx.errors.len();
+    if kind == TransferKind::Move {
+        // Atomic rename first; fall back to copy+delete (cross-volume).
+        match tokio::fs::rename(ext_path(src), ext_path(dst)).await {
+            Ok(()) => {
+                ctx.created.push((src.to_path_buf(), dst.to_path_buf()));
+                return FileOutcome::Done;
+            }
+            // Same volume + plain file: the rename itself failed (locked,
+            // permissions…) — copying would just hide it.
+            Err(error) if same_volume(src, dst) && !src.is_dir() => {
+                ctx.errors.push(op_error(src, &error));
+                return FileOutcome::Done;
+            }
+            Err(_) => {}
+        }
+    }
+    let outcome = copy_recursive(src, dst, ctx).await;
+    if matches!(outcome, FileOutcome::Cancelled) || ctx.errors.len() > errors_before {
+        // Undo can recycle a partial copy. A partial move is not recorded: some of
+        // the source may be gone already, so this could be the only copy.
+        if kind == TransferKind::Copy && dst.exists() {
+            ctx.created.push((src.to_path_buf(), dst.to_path_buf()));
+        }
+        return outcome;
+    }
+    if kind == TransferKind::Move {
+        // Source is only removed after a *complete* copy; a partial move must
+        // never lose the original.
+        if let Err(e) = remove_path(src).await {
+            ctx.errors.push(OpError {
+                path: src.to_path_buf(),
+                kind: OpErrorKind::SourceNotRemoved(e.to_string()),
+            });
+            return outcome;
+        }
+    }
+    ctx.created.push((src.to_path_buf(), dst.to_path_buf()));
+    outcome
+}
+
+/// Combine the folder `src` with the existing folder `dst`, item by item, so that
+/// undo can tell the added items from the ones `dst` already had. A file that
+/// exists in both is recycled before it is replaced.
+async fn merge_folder(
+    src: &Path,
+    dst: &Path,
+    kind: TransferKind,
+    ctx: &mut TransferCtx,
+) -> FileOutcome {
+    // Moving a link does not move what it points to, so there is nothing to combine.
+    if kind == TransferKind::Move && src.is_symlink() {
+        ctx.errors.push(OpError {
+            path: src.to_path_buf(),
+            kind: OpErrorKind::AlreadyExists,
+        });
+        return FileOutcome::Done;
+    }
+    let errors_before = ctx.errors.len();
+    let mut names = Vec::new();
+    match tokio::fs::read_dir(ext_path(src)).await {
+        Ok(mut entries) => loop {
+            match entries.next_entry().await {
+                Ok(Some(entry)) => names.push(entry.file_name()),
+                Ok(None) => break,
+                Err(e) => {
+                    ctx.errors.push(op_error(src, &e));
+                    break;
+                }
+            }
+        },
+        Err(e) => ctx.errors.push(op_error(src, &e)),
+    }
+    for name in names {
+        if ctx.cancelled() {
+            return FileOutcome::Cancelled;
+        }
+        let (child_src, child_dst) = (src.join(&name), dst.join(&name));
+        ctx.current_file.clone_from(&child_src);
+        ctx.send_progress(false);
+        let outcome = if child_src.is_dir() && child_dst.is_dir() {
+            Box::pin(merge_folder(&child_src, &child_dst, kind, &mut *ctx)).await
+        } else {
+            if child_dst.exists() {
+                if let Err(e) = trash_path(&child_dst).await {
+                    ctx.errors.push(OpError {
+                        path: child_dst,
+                        kind: OpErrorKind::ReplaceFailed(e),
+                    });
+                    continue;
+                }
+            }
+            transfer_item(&child_src, &child_dst, kind, ctx).await
+        };
+        if matches!(outcome, FileOutcome::Cancelled) {
+            return outcome;
+        }
+    }
+    if kind == TransferKind::Move && ctx.errors.len() == errors_before {
+        // Everything in it was moved, unless another program just added a file.
+        match tokio::fs::remove_dir(ext_path(src)).await {
+            Ok(()) => ctx.emptied.push(src.to_path_buf()),
+            Err(e) => ctx.errors.push(OpError {
+                path: src.to_path_buf(),
+                kind: OpErrorKind::SourceNotRemoved(e.to_string()),
+            }),
+        }
+    }
+    FileOutcome::Done
+}
+
 /// Execute planned pairs and report a [`TransferReport`] via
 /// [`BgResult::TransferComplete`]. Never panics, never swallows an error.
 #[allow(clippy::too_many_arguments)] // reason: one self-contained op descriptor per arg
 pub async fn execute(
     pairs: Vec<TransferPair>,
+    folders: EmptiedFolders,
     kind: TransferKind,
     origin: TransferOrigin,
     op_id: u64,
@@ -994,8 +1138,22 @@ pub async fn execute(
         last_progress: Instant::now(),
         cancel,
         errors: Vec::new(),
+        created: Vec::new(),
+        emptied: Vec::new(),
         started_at: Instant::now(),
     };
+
+    if let EmptiedFolders::Restore(folders) = &folders {
+        for folder in folders {
+            if ctx.cancelled() {
+                report.cancelled = true;
+                break;
+            }
+            if let Err(e) = tokio::fs::create_dir_all(ext_path(folder)).await {
+                ctx.errors.push(op_error(folder, &e));
+            }
+        }
+    }
 
     let mut repeated: (OpErrorKind, usize) = (OpErrorKind::Msg(String::new()), 0);
 
@@ -1056,58 +1214,17 @@ pub async fn execute(
         ctx.send_progress(true);
         let errors_before = ctx.errors.len();
 
-        match kind {
-            TransferKind::Move if !merge_dirs => {
-                // Atomic rename first; fall back to copy+delete (cross-volume).
-                match tokio::fs::rename(ext_path(src), ext_path(&dst)).await {
-                    Ok(()) => report.completed.push((src.clone(), dst.clone())),
-                    Err(rename_err) => {
-                        if same_volume(src, &dst) && !src.is_dir() {
-                            // Same volume + plain file: the rename itself failed
-                            // (locked, permissions…) — copying would just hide it.
-                            ctx.errors.push(op_error(src, &rename_err));
-                        } else {
-                            let outcome = copy_recursive(src, &dst, &mut ctx).await;
-                            if matches!(outcome, FileOutcome::Cancelled) {
-                                report.cancelled = true;
-                                break 'pairs;
-                            }
-                            if ctx.errors.len() == errors_before {
-                                // Source is only removed after a *complete* copy;
-                                // a partial move must never lose the original.
-                                match remove_path(src).await {
-                                    Ok(()) => report.completed.push((src.clone(), dst.clone())),
-                                    Err(e) => ctx.errors.push(OpError {
-                                        path: src.clone(),
-                                        kind: OpErrorKind::SourceNotRemoved(e.to_string()),
-                                    }),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {
-                // Copy, or a folder-merge move (copy then delete source).
-                let outcome = copy_recursive(src, &dst, &mut ctx).await;
-                if matches!(outcome, FileOutcome::Cancelled) {
-                    report.cancelled = true;
-                    break 'pairs;
-                }
-                if ctx.errors.len() == errors_before {
-                    if kind == TransferKind::Move {
-                        match remove_path(src).await {
-                            Ok(()) => report.completed.push((src.clone(), dst.clone())),
-                            Err(e) => ctx.errors.push(OpError {
-                                path: src.clone(),
-                                kind: OpErrorKind::SourceNotRemoved(e.to_string()),
-                            }),
-                        }
-                    } else {
-                        report.completed.push((src.clone(), dst.clone()));
-                    }
-                }
-            }
+        let outcome = if merge_dirs {
+            merge_folder(src, &dst, kind, &mut ctx).await
+        } else {
+            transfer_item(src, &dst, kind, &mut ctx).await
+        };
+        if matches!(outcome, FileOutcome::Cancelled) {
+            report.cancelled = true;
+            break 'pairs;
+        }
+        if ctx.errors.len() == errors_before {
+            report.completed.push((src.clone(), dst.clone()));
         }
 
         // Anti-spam: a dead destination fails every remaining item the same way.
@@ -1133,7 +1250,20 @@ pub async fn execute(
         ctx.send_progress(true);
     }
 
+    if let EmptiedFolders::Remove(folders) = &folders {
+        for folder in folders {
+            if ctx.cancelled() {
+                report.cancelled = true;
+                break;
+            }
+            // Fails for a folder that holds something, and that one should stay.
+            let _ = tokio::fs::remove_dir(ext_path(folder)).await;
+        }
+    }
+
     report.errors.append(&mut ctx.errors);
+    report.created = ctx.created;
+    report.emptied = ctx.emptied;
     let elapsed = ctx.started_at.elapsed();
     let bytes_per_second = if elapsed.is_zero() {
         0
@@ -1195,8 +1325,18 @@ mod tests {
         kind: TransferKind,
         cancel: Arc<AtomicBool>,
     ) -> TransferReport {
+        run_with(EmptiedFolders::None, pairs, kind, cancel).await
+    }
+
+    async fn run_with(
+        folders: EmptiedFolders,
+        pairs: Vec<TransferPair>,
+        kind: TransferKind,
+        cancel: Arc<AtomicBool>,
+    ) -> TransferReport {
         let (tx, rx) = flume::unbounded();
-        execute(pairs, kind, TransferOrigin::Menu, 1, tx, cancel, Vec::new()).await;
+        let origin = TransferOrigin::Menu;
+        execute(pairs, folders, kind, origin, 1, tx, cancel, Vec::new()).await;
         loop {
             match rx.recv().expect("channel closed without TransferComplete") {
                 BgResult::TransferComplete { report, .. } => return report,
@@ -1695,5 +1835,201 @@ mod tests {
             0o111,
             "execute bits preserved: {dst_mode:o}"
         );
+    }
+
+    /// `dst/A` already holds `old.txt` and `sub/old.txt`; `src/A` brings a file for
+    /// each and a whole folder.
+    fn folders_to_merge(root: &Path) -> (PathBuf, PathBuf) {
+        let (src, dst) = (root.join("src").join("A"), root.join("dst").join("A"));
+        for dir in [src.join("sub"), src.join("fresh"), dst.join("sub")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        write(&src.join("new.txt"), "new");
+        write(&src.join("sub").join("new.txt"), "new");
+        write(&src.join("fresh").join("new.txt"), "new");
+        write(&dst.join("old.txt"), "old");
+        write(&dst.join("sub").join("old.txt"), "old");
+        (src, dst)
+    }
+
+    fn added_by_merge(src: &Path, dst: &Path) -> Vec<(PathBuf, PathBuf)> {
+        ["fresh", "new.txt", "sub/new.txt"]
+            .map(|name| (src.join(name), dst.join(name)))
+            .to_vec()
+    }
+
+    fn merge(src: &Path, dst: &Path) -> Vec<TransferPair> {
+        vec![TransferPair {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+            on_conflict: Resolution::Overwrite,
+        }]
+    }
+
+    #[tokio::test]
+    async fn merging_a_copied_folder_reports_only_the_items_it_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = folders_to_merge(tmp.path());
+        let mut report = run(merge(&src, &dst), TransferKind::Copy, not_cancelled()).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.completed, [(src.clone(), dst.clone())]);
+        report.created.sort();
+        assert_eq!(report.created, added_by_merge(&src, &dst));
+        assert!(src.join("new.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn merging_a_moved_folder_can_be_taken_back_without_the_old_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = folders_to_merge(tmp.path());
+        let mut report = run(merge(&src, &dst), TransferKind::Move, not_cancelled()).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.completed, [(src.clone(), dst.clone())]);
+        report.created.sort();
+        assert_eq!(report.created, added_by_merge(&src, &dst));
+        assert!(!src.exists());
+        assert!(dst.join("sub").join("new.txt").exists());
+
+        let back = report
+            .created
+            .into_iter()
+            .map(|(src, dst)| TransferPair {
+                src: dst,
+                dst: src,
+                on_conflict: Resolution::Rename,
+            })
+            .collect();
+        let report = run_with(
+            EmptiedFolders::Restore(report.emptied),
+            back,
+            TransferKind::Move,
+            not_cancelled(),
+        )
+        .await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        for name in ["fresh/new.txt", "new.txt", "sub/new.txt"] {
+            assert!(src.join(name).exists(), "{name}");
+            assert!(!dst.join(name).exists(), "{name}");
+        }
+        assert!(dst.join("old.txt").exists());
+        assert!(dst.join("sub").join("old.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn merging_a_moved_folder_on_one_drive_does_not_copy_the_files() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = folders_to_merge(tmp.path());
+        let inode = fs::metadata(src.join("new.txt")).unwrap().ino();
+        run(merge(&src, &dst), TransferKind::Move, not_cancelled()).await;
+        assert_eq!(fs::metadata(dst.join("new.txt")).unwrap().ino(), inode);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_partly_copied_folder_can_be_taken_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("A"), tmp.path().join("copy"));
+        fs::create_dir(&src).unwrap();
+        write(&src.join("ok.txt"), "ok");
+        // A socket cannot be opened as a file, so copying it always fails.
+        let _socket = std::os::unix::net::UnixListener::bind(src.join("socket")).unwrap();
+        let report = run(merge(&src, &dst), TransferKind::Copy, not_cancelled()).await;
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.completed.is_empty());
+        assert!(dst.join("ok.txt").exists());
+        assert_eq!(report.created, [(src, dst)]);
+    }
+
+    #[tokio::test]
+    async fn emptied_folders_of_a_merge_are_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = folders_to_merge(tmp.path());
+        for empty in [src.join("empty"), dst.join("empty")] {
+            fs::create_dir(empty).unwrap();
+        }
+        let mut report = run(merge(&src, &dst), TransferKind::Move, not_cancelled()).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        report.emptied.sort();
+        assert_eq!(
+            report.emptied,
+            [src.clone(), src.join("empty"), src.join("sub")]
+        );
+    }
+
+    #[tokio::test]
+    async fn copying_a_folder_into_another_empties_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = folders_to_merge(tmp.path());
+        let report = run(merge(&src, &dst), TransferKind::Copy, not_cancelled()).await;
+        assert!(report.emptied.is_empty(), "{:?}", report.emptied);
+    }
+
+    #[tokio::test]
+    async fn cancelling_leaves_the_emptied_folders_as_they_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (here, gone) = (tmp.path().join("here"), tmp.path().join("gone"));
+        fs::create_dir(&here).unwrap();
+        for step in [
+            EmptiedFolders::Remove(vec![here.clone()]),
+            EmptiedFolders::Restore(vec![gone.clone()]),
+        ] {
+            let cancel = Arc::new(AtomicBool::new(true));
+            let report = run_with(step, Vec::new(), TransferKind::Move, cancel).await;
+            assert!(report.cancelled);
+        }
+        assert!(here.is_dir());
+        assert!(!gone.exists());
+    }
+
+    #[tokio::test]
+    async fn emptied_folders_come_back_and_go_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("A");
+        // A merge lists the folders inside before the one around them.
+        let emptied = vec![src.join("empty"), src.join("used"), src.clone()];
+        let folders =
+            |step: EmptiedFolders| run_with(step, Vec::new(), TransferKind::Move, not_cancelled());
+        let report = folders(EmptiedFolders::Restore(emptied.clone())).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(emptied.iter().all(|folder| folder.is_dir()));
+
+        write(&src.join("used").join("later.txt"), "later");
+        let report = folders(EmptiedFolders::Remove(emptied.clone())).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(!src.join("empty").exists());
+        assert!(src.join("used").join("later.txt").exists());
+
+        fs::remove_dir_all(&src).unwrap();
+        write(&src, "a file took the name");
+        let report = folders(EmptiedFolders::Restore(vec![src.clone()])).await;
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].path, src);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn moving_a_link_onto_a_folder_leaves_both_as_they_are() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = folders_to_merge(tmp.path());
+        let target = tmp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        write(&target.join("linked.txt"), "linked");
+        for link in ["link", "sub/link"] {
+            symlink(&target, src.join(link)).unwrap();
+            fs::create_dir(dst.join(link)).unwrap();
+        }
+        let report = run(merge(&src, &dst), TransferKind::Move, not_cancelled()).await;
+        let mut failed: Vec<_> = report.errors.iter().map(|error| &error.path).collect();
+        failed.sort();
+        assert_eq!(failed, [&src.join("link"), &src.join("sub").join("link")]);
+        for link in ["link", "sub/link"] {
+            assert_eq!(fs::read_link(src.join(link)).unwrap(), target);
+            assert!(!dst.join(link).join("linked.txt").exists());
+        }
+        assert!(dst.join("new.txt").exists(), "the other items still move");
+        assert!(target.join("linked.txt").exists());
     }
 }

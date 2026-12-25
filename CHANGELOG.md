@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Merging a folder into an existing one (**Replace / merge** in the conflict dialog): undo takes back only what the merge added instead of the whole folder with the files it already had, and a move on the same drive no longer copies every file first.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

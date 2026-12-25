@@ -528,6 +528,7 @@ pub(crate) fn transfer_operation(
 /// whole item that has not already produced a destination or partial subtree.
 pub(crate) async fn transfer_with_fallback(
     pairs: Vec<atlas_core::fs::transfer::TransferPair>,
+    folders: atlas_core::fs::transfer::EmptiedFolders,
     kind: TransferKind,
     origin: atlas_model::ops::TransferOrigin,
     id: u64,
@@ -541,6 +542,7 @@ pub(crate) async fn transfer_with_fallback(
     let (bridge, rx) = flume::unbounded();
     let core = atlas_core::fs::transfer::execute(
         pairs,
+        folders,
         kind,
         origin,
         id,
@@ -579,6 +581,7 @@ pub(crate) async fn transfer_with_fallback(
                                     !((error.path == pair.src || error.path == pair.dst)
                                         && error.kind == OpErrorKind::PermissionDenied)
                                 });
+                                report.created.push((pair.src.clone(), destination.clone()));
                                 report.completed.push((pair.src.clone(), destination));
                             }
                             Ok(Ok(None)) => {}
