@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- A file no longer disappears from the list when an editor saves it by renaming the old version and writing a new one, and two files that swap names both stay listed.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added
