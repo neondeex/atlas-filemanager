@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Refreshing, sorting or changing something in a folder with more than 256 items no longer moves the selection to other files or clears it, and the list no longer shrinks for a moment.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

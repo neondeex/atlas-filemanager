@@ -912,12 +912,12 @@ impl App {
                     entries,
                 } => {
                     let entries = self.private_folder_entries(entries);
+                    let is_tree = self.tab_data_for(tab).is_some_and(|pane| {
+                        pane.view_mode == atlas_model::settings::ViewMode::Tree
+                    });
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
-                        if op_id == ts.last_nav_op_id
-                            && (ts.load_state == LoadState::Loading || ts.entries.is_empty())
-                        {
+                        if ts.preview_listing(op_id, is_tree, entries.into()) {
                             self.file_filter_projections.remove(&tab);
-                            ts.set_entries(entries.into());
                             info.notify_panes.push(tab);
                         }
                     }

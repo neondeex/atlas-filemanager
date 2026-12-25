@@ -581,6 +581,8 @@ pub struct TabState {
     pub has_excluded_items: bool,
     pub load_state: LoadState,
     pub last_nav_op_id: u64,
+    /// The load whose unfinished listing `entries` shows, if it does.
+    previewed_op: Option<u64>,
     pub grid_columns: usize,
     pub selection: SelectionState,
     pub path_edit: PathEditState,
@@ -644,6 +646,7 @@ impl Default for TabState {
             has_excluded_items: false,
             load_state: LoadState::NotLoaded,
             last_nav_op_id: 0,
+            previewed_op: None,
             grid_columns: 1,
             selection: SelectionState::default(),
             path_edit: PathEditState::default(),
@@ -998,6 +1001,24 @@ impl TabState {
         self.entries = entries;
         self.entries_version = self.entries_version.wrapping_add(1);
         self.visible_valid = false;
+    }
+
+    /// Show the part of a folder that has been read so far. Returns whether it is shown:
+    /// a refresh keeps the whole listing on screen, since the part would shrink it and
+    /// leave the selected rows pointing at other files.
+    pub fn preview_listing(
+        &mut self,
+        op_id: u64,
+        tree: bool,
+        entries: std::sync::Arc<[FileEntry]>,
+    ) -> bool {
+        let show = op_id == self.last_nav_op_id
+            && (self.entries.is_empty() || self.previewed_op == Some(op_id));
+        if show {
+            self.previewed_op = Some(op_id);
+            self.mutate_preserving_selection(tree, |ts| ts.set_entries(entries));
+        }
+        show
     }
 
     /// Returns a deduplicated sorted list of category labels for all entries.
@@ -1849,6 +1870,40 @@ mod tests {
 
         ts.set_entries(vec![entry("docs", FileKind::Dir), entry("a.txt", FileKind::File)].into());
         assert_eq!(ts.visible_indices(), &[0, 1]);
+    }
+
+    fn files(names: &[&str]) -> std::sync::Arc<[FileEntry]> {
+        let files = names.iter().map(|name| entry(name, FileKind::File));
+        files.collect()
+    }
+
+    #[test]
+    fn refreshing_a_large_folder_keeps_the_selection_on_its_files() {
+        let mut ts = TabState::default();
+        ts.set_entries(files(&["a", "b", "c", "d"]));
+        ts.selection.selected.insert(1);
+        ts.load_state = LoadState::Loading;
+        ts.last_nav_op_id = 7;
+        // The disk returns files in any order, so the first part is not the first rows.
+        assert!(!ts.preview_listing(7, false, files(&["a", "d"])));
+        ts.mutate_preserving_selection(false, |ts| ts.set_entries(files(&["a", "b", "c", "d"])));
+        assert_eq!(ts.selection_paths(false)[1], std::path::Path::new("b"));
+        assert_eq!(ts.selection.selected, [1].into());
+    }
+
+    #[test]
+    fn previews_of_a_new_folder_grow_and_keep_what_was_selected_meanwhile() {
+        let mut ts = TabState::default();
+        ts.load_state = LoadState::Loading;
+        ts.last_nav_op_id = 7;
+        // A row number left over from what was shown before means nothing here.
+        ts.selection.selected.insert(0);
+        assert!(!ts.preview_listing(6, false, files(&["old"])));
+        assert!(ts.preview_listing(7, false, files(&["b", "d"])));
+        assert!(ts.selection.selected.is_empty());
+        ts.selection.selected.insert(1);
+        assert!(ts.preview_listing(7, false, files(&["a", "b", "c", "d"])));
+        assert_eq!(ts.selection.selected, [3].into());
     }
 
     #[test]
