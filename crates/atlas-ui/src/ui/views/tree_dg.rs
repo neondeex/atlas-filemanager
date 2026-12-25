@@ -1098,6 +1098,7 @@ impl Element for TreeDgElement {
                             let path = path.clone();
                             cx.stop_propagation();
                             click_view.update(cx, |this, cx| {
+                                this.expire_pending_select(pane_id);
                                 this.activate_tab(pane_id);
                                 if let Some(ts) = this.state.tab_states.get_mut(&pane_id) {
                                     if !ts.selection.selected.contains(&idx) {

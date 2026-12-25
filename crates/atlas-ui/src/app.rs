@@ -65,7 +65,8 @@ pub struct App {
     /// scroll the cursor into view.
     pub(crate) scroll_handles: HashMap<TileId, UniformListScrollHandle>,
     pub(crate) miller_scroll_handles: HashMap<(TileId, usize), UniformListScrollHandle>,
-    pub(crate) tree_loading: HashSet<(TileId, PathBuf)>,
+    /// Tree folders being listed, with the request whose result counts.
+    pub(crate) tree_loading: HashMap<(TileId, PathBuf), u64>,
     /// Runtime filesystem watcher handles keyed by pane tile. Kept out of
     /// `AppState` so model/state does not depend on `fs`.
     pub(crate) watchers: HashMap<TileId, atlas_core::fs::watcher::WatcherHandle>,
@@ -1830,6 +1831,21 @@ impl App {
             // Miller cascades hold their own listings; without this they'd show
             // pre-operation contents until the next manual re-init.
             self.refresh_miller_columns(tab_id);
+            self.refresh_tree_folders(tab_id);
+        }
+    }
+
+    /// The user is picking items in `pane`: a listing that arrives later must not
+    /// move the selection to a new or renamed item anymore. Input that comes before
+    /// a newly opened folder shows its first rows doesn't count.
+    pub(crate) fn expire_pending_select(&mut self, pane: TileId) {
+        let opening = self
+            .state
+            .tab_states
+            .get(&pane)
+            .is_some_and(|ts| ts.pending_appear && ts.entries.is_empty());
+        if !opening {
+            self.pending_select.take_if(|(tile, _)| *tile == pane);
         }
     }
 

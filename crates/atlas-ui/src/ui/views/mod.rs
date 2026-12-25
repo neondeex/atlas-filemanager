@@ -332,6 +332,7 @@ impl App {
         if self.ctx_menu.is_some() {
             return;
         }
+        self.expire_pending_select(pane);
         self.activate_tab(pane);
         if self
             .state

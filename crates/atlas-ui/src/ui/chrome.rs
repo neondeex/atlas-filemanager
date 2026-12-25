@@ -128,7 +128,7 @@ impl App {
                     || state.miller.columns.iter().any(|column| {
                         matches!(column.load_state, atlas_model::tab::LoadState::Loading)
                     })
-            }) || self.tree_loading.iter().any(|(pane, _)| *pane == pane_id);
+            }) || self.tree_loading.keys().any(|(pane, _)| *pane == pane_id);
         let watcher_failed = self
             .tab_data_for(pane_id)
             .is_some_and(|tab| matches!(tab.location, Location::Directory(_)))

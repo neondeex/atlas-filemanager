@@ -411,6 +411,7 @@ impl App {
         self.rubber.is_none()
     }
     pub(crate) fn ensure_drag_selection(&mut self, pane: TabId, entry_idx: usize) {
+        self.expire_pending_select(pane);
         if let Some(ts) = self.state.tab_states.get_mut(&pane) {
             if !ts.selection.selected.contains(&entry_idx) {
                 ts.selection.selected.clear();
@@ -525,6 +526,9 @@ impl App {
         }
         if self.ctx_menu.is_some() {
             return;
+        }
+        if let RubberTarget::Pane(pane) | RubberTarget::MillerColumn(pane, _) = target {
+            self.expire_pending_select(pane);
         }
         if entry_idx.is_none() && click_count >= 2 && !shift && !ctrl {
             if let RubberTarget::Pane(pane) | RubberTarget::MillerColumn(pane, _) = target {
@@ -2366,6 +2370,7 @@ impl App {
                     }
                     self.typed_selection = Some((pane_id, query, now));
                     if found {
+                        self.expire_pending_select(pane_id);
                         if let Some(tab) = self.state.tab_states.get_mut(&pane_id) {
                             tab.selection.scroll_to_selected = true;
                         }

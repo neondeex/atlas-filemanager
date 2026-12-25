@@ -3,6 +3,7 @@ use atlas_core::fs::list::{
     entries_for_paths, list_branch_dir_with_preview, list_dir, list_dir_with_preview,
 };
 use atlas_model::app_state::BgResult;
+use atlas_model::file_entry::{FileEntry, SortColumn, SortDir};
 use atlas_model::layout_tree::{Tile, TileId};
 use atlas_model::location::Location;
 use atlas_model::pane::FolderOrder;
@@ -24,9 +25,41 @@ pub(super) async fn has_excluded_directory_items(
     }
 }
 
+/// List and sort a folder inside an archive on the blocking pool.
+async fn list_archive(
+    archive: PathBuf,
+    inner: PathBuf,
+    sort_col: SortColumn,
+    sort_dir: SortDir,
+    folder_order: FolderOrder,
+) -> Result<Vec<FileEntry>, String> {
+    tokio::task::spawn_blocking(move || {
+        let provider = atlas_core::fs::archive::open(&archive)
+            .ok_or_else(|| rust_i18n::t!("app_archive_unsupported").to_string())?;
+        let mut entries = provider.list(&inner).map_err(|e| e.to_string())?;
+        atlas_core::fs::list::sort_entries(&mut entries, &sort_col, &sort_dir, folder_order);
+        Ok(entries)
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()))
+}
+
 #[cfg(test)]
 mod exclusion_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_missing_archive_is_an_error_and_not_an_empty_folder() {
+        let listing = list_archive(
+            std::env::temp_dir().join("atlas-no-such-archive.zip"),
+            PathBuf::new(),
+            SortColumn::Name,
+            SortDir::Asc,
+            FolderOrder::default(),
+        );
+        assert!(listing.await.is_err());
+    }
+
     #[tokio::test]
     async fn empty_listing_distinguishes_a_truly_empty_directory_from_excluded_items() {
         let stamp = std::time::SystemTime::now()
@@ -309,20 +342,14 @@ impl App {
             let entries = match loc.clone() {
                 Location::Directory(path) => list_dir(&path, show_hidden, col, dir, folder_order)
                     .await
-                    .unwrap_or_default(),
-                Location::Archive { archive, inner } => tokio::task::spawn_blocking(move || {
-                    let mut entries = atlas_core::fs::archive::open(&archive)
-                        .and_then(|p| p.list(&inner).ok())
-                        .unwrap_or_default();
-                    atlas_core::fs::list::sort_entries(&mut entries, &col, &dir, folder_order);
-                    entries
-                })
-                .await
-                .unwrap_or_default(),
-                _ => Vec::new(),
+                    .map_err(|error| error.to_string()),
+                Location::Archive { archive, inner } => {
+                    list_archive(archive, inner, col, dir, folder_order).await
+                }
+                _ => Ok(Vec::new()),
             };
-            let has_excluded_items = match &location {
-                Location::Directory(path) => {
+            let has_excluded_items = match (&location, &entries) {
+                (Location::Directory(path), Ok(entries)) => {
                     has_excluded_directory_items(path, show_hidden, entries.is_empty()).await
                 }
                 _ => false,
@@ -338,9 +365,11 @@ impl App {
     }
 
     pub(crate) fn spawn_list_tree(&mut self, tab_id: TileId, path: PathBuf) {
-        if !self.tree_loading.insert((tab_id, path.clone())) {
+        if self.tree_loading.contains_key(&(tab_id, path.clone())) {
             return;
         }
+        let op_id = self.state.next_op_id();
+        self.tree_loading.insert((tab_id, path.clone()), op_id);
         let show_hidden = self.state.settings.show_hidden;
         let (col, dir, folder_order) = self
             .tab_data_for(tab_id)
@@ -360,25 +389,17 @@ impl App {
             });
         self.rt.spawn(async move {
             let entries = if let Some(archive) = archive {
-                let inner = p.clone();
-                tokio::task::spawn_blocking(move || {
-                    let mut entries = atlas_core::fs::archive::open(&archive)
-                        .and_then(|provider| provider.list(&inner).ok())
-                        .unwrap_or_default();
-                    atlas_core::fs::list::sort_entries(&mut entries, &col, &dir, folder_order);
-                    entries
-                })
-                .await
-                .unwrap_or_default()
+                list_archive(archive, p.clone(), col, dir, folder_order).await
             } else {
                 list_dir(&p, show_hidden, col, dir, folder_order)
                     .await
-                    .unwrap_or_default()
+                    .map_err(|error| error.to_string())
             };
 
             let _ = tx.send(BgResult::TreeListed {
                 tab: tab_id,
                 path: p,
+                op_id,
                 entries,
             });
         });
@@ -988,6 +1009,21 @@ impl App {
         }
     }
 
+    /// Re-list the open folders of a Tree view, which keep their own listings.
+    pub(crate) fn refresh_tree_folders(&mut self, tile: TileId) {
+        let folders = self
+            .state
+            .tab_states
+            .get_mut(&tile)
+            .map(atlas_model::tab::TabState::begin_tree_refresh)
+            .unwrap_or_default();
+        // Listings already on their way may predate the change being shown.
+        self.tree_loading.retain(|(pane, _), _| *pane != tile);
+        for folder in folders {
+            self.spawn_list_tree(tile, folder);
+        }
+    }
+
     /// List a directory inside an archive file in the background.
     pub(crate) fn spawn_list_archive(
         &mut self,
@@ -1009,41 +1045,27 @@ impl App {
 
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let result = tokio::task::spawn_blocking({
-                let archive = archive.clone();
-                let inner = inner.clone();
-                move || -> Result<Vec<atlas_model::file_entry::FileEntry>, String> {
-                    let provider = atlas_core::fs::archive::open(&archive)
-                        .ok_or_else(|| rust_i18n::t!("app_archive_unsupported").to_string())?;
-                    let mut entries = provider.list(&inner).map_err(|e| e.to_string())?;
-                    atlas_core::fs::list::sort_entries(
-                        &mut entries,
-                        &sort_col,
-                        &sort_dir,
-                        folder_order,
-                    );
-                    Ok(entries)
-                }
-            })
+            let result = list_archive(
+                archive.clone(),
+                inner.clone(),
+                sort_col,
+                sort_dir,
+                folder_order,
+            )
             .await;
 
             let send_result = match result {
-                Ok(Ok(entries)) => atlas_model::app_state::BgResult::ArchiveListed {
+                Ok(entries) => atlas_model::app_state::BgResult::ArchiveListed {
                     tab: tab_id,
                     op_id,
                     archive,
                     inner,
                     entries,
                 },
-                Ok(Err(e)) => atlas_model::app_state::BgResult::ArchiveListError {
+                Err(error) => atlas_model::app_state::BgResult::ArchiveListError {
                     tab: tab_id,
                     op_id,
-                    error: e,
-                },
-                Err(e) => atlas_model::app_state::BgResult::ArchiveListError {
-                    tab: tab_id,
-                    op_id,
-                    error: e.to_string(),
+                    error,
                 },
             };
             let _ = tx.send(send_result);

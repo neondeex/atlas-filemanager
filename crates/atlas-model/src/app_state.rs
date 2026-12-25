@@ -83,13 +83,14 @@ pub enum BgResult {
         tab: TabId,
         location: crate::location::Location,
         op_id: u64,
-        entries: Vec<FileEntry>,
+        entries: Result<Vec<FileEntry>, String>,
         has_excluded_items: bool,
     },
     TreeListed {
         tab: TabId,
         path: PathBuf,
-        entries: Vec<FileEntry>,
+        op_id: u64,
+        entries: Result<Vec<FileEntry>, String>,
     },
     PreviewMetadataReady {
         tab: TabId,

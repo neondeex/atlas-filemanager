@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Tree view: deleting, creating or renaming something inside an expanded folder, and refreshing with F5, now update that folder's rows instead of leaving outdated ones; F5 in the Columns view re-reads every open column; toggling hidden files updates all panes and columns.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

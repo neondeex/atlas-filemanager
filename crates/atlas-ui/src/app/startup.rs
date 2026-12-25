@@ -849,7 +849,7 @@ impl App {
             focus_handle,
             scroll_handles: HashMap::new(),
             miller_scroll_handles: HashMap::new(),
-            tree_loading: HashSet::new(),
+            tree_loading: HashMap::new(),
             watchers,
             nucleo,
             goto_warm_nucleo,

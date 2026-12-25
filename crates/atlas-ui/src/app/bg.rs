@@ -1146,7 +1146,13 @@ impl App {
                     entries,
                     has_excluded_items,
                 } => {
-                    let entries = self.private_folder_entries(entries);
+                    let (entries, load_state) = match entries {
+                        Ok(entries) => (self.private_folder_entries(entries), LoadState::Loaded),
+                        Err(error) => {
+                            tracing::warn!(tab = tab.0, op_id, %error, "column listing failed");
+                            (Vec::new(), LoadState::Error(error))
+                        }
+                    };
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if let Some(c) = ts
                             .miller
@@ -1159,7 +1165,7 @@ impl App {
                             c.has_excluded_items = has_excluded_items;
                             let had_pending = c.pending_selection.is_some();
                             c.set_entries(entries.into());
-                            c.load_state = LoadState::Loaded;
+                            c.load_state = load_state;
                             if had_pending {
                                 if let Some(cursor) = c.selection.keyboard_cursor {
                                     let scroll = self
@@ -1210,13 +1216,45 @@ impl App {
                     }
                     info.notify_panes.push(tab);
                 }
-                BgResult::TreeListed { tab, path, entries } => {
-                    let entries = self.private_folder_entries(entries);
-                    self.tree_loading.remove(&(tab, path.clone()));
+                BgResult::TreeListed {
+                    tab,
+                    path,
+                    op_id,
+                    entries,
+                } => {
+                    let request = (tab, path);
+                    // Ignore a listing that a newer request replaced.
+                    if self.tree_loading.get(&request) != Some(&op_id) {
+                        continue;
+                    }
+                    self.tree_loading.remove(&request);
+                    let (tab, path) = request;
+                    let entries = entries
+                        .inspect_err(|error| {
+                            tracing::warn!(tab = tab.0, op_id, %error, "folder listing failed");
+                        })
+                        .ok()
+                        .map(|entries| self.private_folder_entries(entries));
                     // Arriving children push the rows below them down.
-                    self.mutate_tab(tab, |ts| {
-                        ts.tree.children.insert(path, entries.into());
+                    self.mutate_tab(tab, |ts| ts.set_tree_children(path, entries));
+                    // A new or renamed item in this folder is only listed now.
+                    let is_tree = self.tab_data_for(tab).is_some_and(|pane| {
+                        pane.view_mode == atlas_model::settings::ViewMode::Tree
                     });
+                    if let Some((_, pending)) = self
+                        .pending_select
+                        .as_ref()
+                        .filter(|(pane, _)| is_tree && *pane == tab)
+                    {
+                        if let Some(ts) = self.state.tab_states.get_mut(&tab) {
+                            let rows = ts.selection_paths(true);
+                            if let Some(idx) = rows.iter().position(|path| path == pending) {
+                                ts.selection.select(idx, &[idx], false, false);
+                                ts.selection.scroll_to_selected = true;
+                                self.pending_select = None;
+                            }
+                        }
+                    }
                     info.notify_panes.push(tab);
                 }
                 BgResult::DirListError { tab, op_id, error } => {
@@ -1960,6 +1998,8 @@ impl App {
                         .columns
                         .iter()
                         .any(|col| col.entries.iter().any(|entry| entry.path() == edit.path))
+                } else if self.selection_is_tree(edit.pane) {
+                    ts.selection_paths(true).contains(&edit.path)
                 } else {
                     ts.entries.iter().any(|entry| entry.path() == edit.path)
                 }
@@ -2018,7 +2058,9 @@ impl App {
                         && transfer
                             .tree_expanded
                             .iter()
-                            .all(|path| state.tree.children.contains_key(path))
+                            .all(|path| !self.tree_loading.contains_key(&(id, path.clone())))
+                        // Tree view requests what a refresh left without a listing.
+                        && (!self.selection_is_tree(id) || state.tree_is_listed())
                         && (transfer.miller_columns.is_empty()
                             || state.miller.columns.iter().all(|column| {
                                 matches!(column.load_state, LoadState::Loaded | LoadState::Error(_))
