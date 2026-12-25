@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Folder order: the choice made with the folder order button (folders first, folders last or mixed) is remembered, so new tabs, split panes and new windows use it instead of always starting with folders first.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

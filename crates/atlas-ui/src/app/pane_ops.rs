@@ -305,7 +305,7 @@ impl App {
             _ => None,
         };
 
-        let (start_path, view_mode, thumbnail_size, preview_enabled) = source_pane_id
+        let (start_path, view_mode, thumbnail_size, preview_enabled, folder_order) = source_pane_id
             .and_then(|pane_id| self.state.pane_tree.tiles.get(pane_id))
             .and_then(|tile| {
                 if let Tile::Pane(td) = tile {
@@ -325,6 +325,7 @@ impl App {
                     td.view_mode.clone(),
                     td.thumbnail_size,
                     td.preview_enabled,
+                    td.folder_order,
                 )
             })
             .unwrap_or_else(|| {
@@ -333,15 +334,17 @@ impl App {
                     self.state.settings.view_mode.clone(),
                     self.state.settings.thumbnail_size,
                     self.state.settings.show_inspector,
+                    self.state.settings.folder_order,
                 )
             });
 
-        let tab_data = TabData::with_view(
+        let mut tab_data = TabData::with_view(
             start_path.clone(),
             view_mode,
             thumbnail_size,
             preview_enabled,
         );
+        tab_data.folder_order = folder_order;
         let new_pane_id = self.state.pane_tree.tiles.insert_pane(tab_data);
         self.state
             .tab_states
@@ -691,12 +694,7 @@ impl App {
     /// Insert a new pane into the Tabs container that owns `pane_id`, navigate it to
     /// `path`, and focus it. `pane_id` may be a Pane leaf or a Tabs container.
     fn open_new_tab(&mut self, pane_id: TileId, path: PathBuf) {
-        let tab_data = TabData::with_view(
-            path.clone(),
-            self.state.settings.view_mode.clone(),
-            self.state.settings.thumbnail_size,
-            self.state.settings.show_inspector,
-        );
+        let tab_data = TabData::for_new_tab(path.clone(), &self.state.settings);
         if let Some(new_tile_id) = self.insert_tab(pane_id, tab_data) {
             self.navigate(new_tile_id, path);
         }
@@ -705,12 +703,7 @@ impl App {
     /// Insert a new tab in `pane_id`'s container and navigate it to `location`
     /// (supports virtual locations such as `Location::RecycleBin`).
     pub(crate) fn open_new_tab_location(&mut self, pane_id: TileId, location: Location) {
-        let mut tab_data = TabData::with_view(
-            location.display_path(),
-            self.state.settings.view_mode.clone(),
-            self.state.settings.thumbnail_size,
-            self.state.settings.show_inspector,
-        );
+        let mut tab_data = TabData::for_new_tab(location.display_path(), &self.state.settings);
         tab_data.location = location.clone();
         if let Some(new_tile_id) = self.insert_tab(pane_id, tab_data) {
             self.navigate_to(new_tile_id, location, crate::app::nav::NavKind::Push);
@@ -723,12 +716,11 @@ impl App {
     }
 
     pub(crate) fn open_space_lens(&mut self, pane_id: TileId, path: PathBuf) {
-        let tab_data = TabData::with_view(
-            path.clone(),
-            ViewMode::Details,
-            self.state.settings.thumbnail_size,
-            false,
-        );
+        let tab_data = TabData {
+            view_mode: ViewMode::Details,
+            preview_enabled: false,
+            ..TabData::for_new_tab(path.clone(), &self.state.settings)
+        };
         if let Some(new_tile_id) = self.insert_tab(pane_id, tab_data) {
             let mut lens = atlas_core::space_lens::SpaceLensState::default();
             lens.open_for_path(path);

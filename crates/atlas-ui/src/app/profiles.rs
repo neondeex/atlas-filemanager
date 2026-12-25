@@ -169,12 +169,7 @@ impl App {
             .clone()
             .unwrap_or_else(|| {
                 let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-                let tab_data = TabData::with_view(
-                    home,
-                    self.state.settings.view_mode.clone(),
-                    self.state.settings.thumbnail_size,
-                    self.state.settings.show_inspector,
-                );
+                let tab_data = TabData::for_new_tab(home, &self.state.settings);
                 let mut tree = Tree::empty();
                 let pane_id = tree.tiles.insert_pane(tab_data);
                 let tabs_id = tree.tiles.insert_tab_tile(vec![pane_id]);

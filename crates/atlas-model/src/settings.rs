@@ -120,6 +120,8 @@ pub struct Settings {
     /// Sort for folders without a remembered order, and for new tabs.
     /// `None` keeps the order of the folder navigated from.
     pub default_sort: Option<(crate::file_entry::SortColumn, crate::file_entry::SortDir)>,
+    /// Folder order last chosen in any tab; new tabs start with it.
+    pub folder_order: crate::pane::FolderOrder,
     pub sidebar_width: f32,
     pub inspector_width: f32,
     pub font_size: f32,
@@ -355,6 +357,7 @@ impl Default for Settings {
             inspector_placement: InspectorPlacement::Global,
             view_mode: ViewMode::Details,
             default_sort: None,
+            folder_order: crate::pane::FolderOrder::default(),
             sidebar_width: 220.0,
             inspector_width: 560.0,
             font_size: 13.0,

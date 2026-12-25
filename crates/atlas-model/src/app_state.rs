@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use crate::file_entry::FileEntry;
-use crate::pane::{TabData, TabId};
+use crate::file_entry::{FileEntry, SortColumn, SortDir};
+use crate::pane::{FolderOrder, TabData, TabId};
 use crate::preview_cache::PreviewResult;
 use crate::profiles::{ProfileManager, ProfileUiState};
 use crate::settings::Settings;
@@ -417,12 +417,7 @@ impl AppState {
 
     pub fn new(settings: Settings) -> (Self, crate::pane::PaneId) {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let tab_data = TabData::with_view(
-            home,
-            settings.view_mode.clone(),
-            settings.thumbnail_size,
-            settings.show_inspector,
-        );
+        let tab_data = TabData::for_new_tab(home, &settings);
 
         let mut tree: Tree<TabData> = Tree::empty();
         let pane_tile_id = tree.tiles.insert_pane(tab_data);
@@ -434,6 +429,21 @@ impl AppState {
 
         let state = Self::build(tree, pane_tile_id, tab_states, settings);
         (state, pane_tile_id)
+    }
+
+    /// Change one pane's folder order and remember it for tabs opened later.
+    /// Returns the pane's sort so the caller can re-sort what it shows.
+    pub fn set_folder_order(
+        &mut self,
+        pane: TileId,
+        order: FolderOrder,
+    ) -> Option<(SortColumn, SortDir)> {
+        let Some(Tile::Pane(tab)) = self.pane_tree.tiles.get_mut(pane) else {
+            return None;
+        };
+        tab.folder_order = order;
+        self.settings.folder_order = order;
+        Some((tab.sort_col.clone(), tab.sort_dir.clone()))
     }
 
     pub fn active_tab_state(&self) -> Option<&TabState> {
@@ -895,6 +905,51 @@ mod tests {
                 .map(PathBuf::from)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn the_chosen_folder_order_is_used_for_tabs_opened_later() {
+        use crate::pane::{FolderOrder, TabData};
+
+        let (mut state, tile) = AppState::new(Settings::default());
+        assert!(state.set_folder_order(tile, FolderOrder::Mixed).is_some());
+
+        assert_eq!(
+            state.active_tab_data().unwrap().folder_order,
+            FolderOrder::Mixed
+        );
+        let new_tab = TabData::for_new_tab("/files".into(), &state.settings);
+        assert_eq!(new_tab.folder_order, FolderOrder::Mixed);
+
+        // The next launch, or a window opened on a folder, starts from the settings file.
+        let saved = serde_json::to_string(&state.settings).unwrap();
+        let (relaunched, _) = AppState::new(serde_json::from_str(&saved).unwrap());
+        assert_eq!(
+            relaunched.active_tab_data().unwrap().folder_order,
+            FolderOrder::Mixed
+        );
+    }
+
+    #[test]
+    fn choosing_a_folder_order_changes_only_that_open_tab() {
+        use crate::layout_tree::Tile;
+        use crate::pane::{FolderOrder, TabData};
+
+        let (mut state, first) = AppState::new(Settings::default());
+        let other = TabData::for_new_tab("/files".into(), &state.settings);
+        let other = state.pane_tree.tiles.insert_pane(other);
+        let container = state.pane_tree.root.unwrap();
+
+        state.set_folder_order(first, FolderOrder::FoldersLast);
+
+        assert!(matches!(
+            state.pane_tree.tiles.get(other),
+            Some(Tile::Pane(tab)) if tab.folder_order == FolderOrder::FoldersFirst
+        ));
+        assert!(state
+            .set_folder_order(container, FolderOrder::Mixed)
+            .is_none());
+        assert_eq!(state.settings.folder_order, FolderOrder::FoldersLast);
     }
 
     #[test]

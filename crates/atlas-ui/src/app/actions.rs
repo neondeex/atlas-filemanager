@@ -577,15 +577,10 @@ impl App {
                     }
                 }
                 Action::SetFolderOrder(tile, order) => {
-                    let sort = match self.state.pane_tree.tiles.get_mut(tile) {
-                        Some(Tile::Pane(p)) => {
-                            p.folder_order = order;
-                            Some((p.sort_col.clone(), p.sort_dir.clone(), p.folder_order))
-                        }
-                        _ => None,
-                    };
-                    if let Some((col, dir, folder_order)) = sort {
-                        self.resort_entries_in_place(tile, &col, &dir, folder_order);
+                    if let Some((col, dir)) = self.state.set_folder_order(tile, order) {
+                        // Another window or the next launch reads this from disk.
+                        atlas_core::util::config::save_settings(&self.state.settings);
+                        self.resort_entries_in_place(tile, &col, &dir, order);
                     }
                 }
                 Action::ToggleShowFiles(tile) | Action::ToggleShowFolders(tile) => {
@@ -2153,10 +2148,8 @@ impl App {
             .or_else(dirs::home_dir);
         #[cfg(windows)]
         {
-            if let Some(mut data) = self.tab_data_for(self.state.focused_tile).cloned() {
-                if let Some(path) = target_dir {
-                    data.location = atlas_model::location::Location::Directory(path);
-                }
+            if let Some(tab) = self.tab_data_for(self.state.focused_tile) {
+                let data = tab.for_new_window(target_dir, &self.state.settings);
                 self.transfer_tab_to_window(data, false);
                 return;
             }
