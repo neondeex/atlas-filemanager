@@ -42,7 +42,7 @@ pub(super) async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
     if bytes.len() > super::MAX_TEXT_BYTES {
         return PreviewResult::Binary { size: meta.len() };
     }
-    if let Ok(text) = String::from_utf8(bytes) {
+    if let Some(text) = super::encoding::decode_text(bytes) {
         let ext = ext.to_owned();
         tokio::task::spawn_blocking(move || {
             let lines = highlight_text(&text, &ext);
@@ -105,6 +105,22 @@ mod tests {
         let res = preview_text(&path, "txt").await;
         match res {
             PreviewResult::Text { text, .. } => assert_eq!(text, "hello world"),
+            other => panic!("Expected text preview, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn utf16_file_shows_its_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("notes.txt");
+        let bytes: Vec<u8> = "\u{feff}메모"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        tokio::fs::write(&path, bytes).await.unwrap();
+
+        match preview_text(&path, "txt").await {
+            PreviewResult::Text { text, .. } => assert_eq!(text, "메모"),
             other => panic!("Expected text preview, got {other:?}"),
         }
     }

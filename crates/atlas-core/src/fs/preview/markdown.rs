@@ -48,8 +48,8 @@ pub(super) async fn preview_markdown(path: &Path) -> PreviewResult {
     if bytes.len() > super::MAX_TEXT_BYTES {
         return PreviewResult::Binary { size: meta.len() };
     }
-    match String::from_utf8(bytes) {
-        Ok(source) => {
+    match super::encoding::decode_text(bytes) {
+        Some(source) => {
             let base_uri = path.parent().map_or_else(
                 || "file://".to_string(),
                 |parent| format!("file://{}/", parent.display()),
@@ -61,7 +61,7 @@ pub(super) async fn preview_markdown(path: &Path) -> PreviewResult {
                 base_uri,
             }
         }
-        Err(_) => PreviewResult::Binary { size: meta.len() },
+        None => PreviewResult::Binary { size: meta.len() },
     }
 }
 

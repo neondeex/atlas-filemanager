@@ -8,6 +8,7 @@ mod archive;
 mod audio;
 mod dir;
 pub(crate) mod document;
+pub(crate) mod encoding;
 mod image;
 mod linux_thumb;
 mod markdown;

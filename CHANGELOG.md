@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Preview: text, code and Markdown files saved as UTF-16 (Notepad's "Unicode") show their text instead of a binary placeholder. On Windows, so do files saved in the system's own code page, and CSV previews read them with that code page instead of always Western European.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

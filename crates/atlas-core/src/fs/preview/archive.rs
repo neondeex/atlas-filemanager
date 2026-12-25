@@ -108,8 +108,9 @@ fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
                 size: bytes.len() as u64,
             };
         }
-        match String::from_utf8(bytes) {
-            Ok(source) => {
+        let size = bytes.len() as u64;
+        match super::encoding::decode_text(bytes) {
+            Some(source) => {
                 let blocks = parse_markdown(&source);
                 PreviewResult::Markdown {
                     blocks,
@@ -117,9 +118,7 @@ fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
                     base_uri: String::new(),
                 }
             }
-            Err(e) => PreviewResult::Binary {
-                size: e.into_bytes().len() as u64,
-            },
+            None => PreviewResult::Binary { size },
         }
     } else if ext == "pdf" || is_audio_ext(ext) {
         PreviewResult::Binary {
@@ -131,14 +130,13 @@ fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
                 size: bytes.len() as u64,
             };
         }
-        match String::from_utf8(bytes) {
-            Ok(text) => {
+        let size = bytes.len() as u64;
+        match super::encoding::decode_text(bytes) {
+            Some(text) => {
                 let lines = highlight_text(&text, ext);
                 PreviewResult::Text { lines, text }
             }
-            Err(e) => PreviewResult::Binary {
-                size: e.into_bytes().len() as u64,
-            },
+            None => PreviewResult::Binary { size },
         }
     }
 }
