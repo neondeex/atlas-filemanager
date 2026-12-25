@@ -223,18 +223,7 @@ fn handle(
             }
             let old_key = path_key(&old);
             let new_key = path_key(&new);
-            // The path itself (a tagged file, or the moved directory if it was tagged).
-            conn.execute(
-                "UPDATE OR IGNORE file_tags SET path = ?2 WHERE path = ?1",
-                params![old_key, new_key],
-            )?;
-            // Tagged descendants when a directory subtree is moved.
-            conn.execute(
-                "UPDATE OR IGNORE file_tags
-                 SET path = ?2 || substr(path, length(?1) + 1)
-                 WHERE path LIKE ?1 || '/%'",
-                params![old_key, new_key],
-            )?;
+            rename_path(conn, &old_key, &new_key, SEPARATORS)?;
         }
         TagDbCmd::ForgetSubtree(path) => {
             conn.execute_batch("PRAGMA secure_delete = ON;")?;
@@ -266,6 +255,29 @@ fn handle(
             let _ = bg_tx.send(BgResult::PathsForTag { tag, paths });
         }
     }
+    Ok(())
+}
+
+/// Characters that separate a folder from its contents in stored path keys. A
+/// backslash is an ordinary file name character outside Windows.
+const SEPARATORS: &str = if cfg!(windows) { r"\/" } else { "/" };
+
+/// Re-key a path and everything below it, for both files and folders.
+fn rename_path(
+    conn: &Connection,
+    old_key: &str,
+    new_key: &str,
+    separators: &str,
+) -> rusqlite::Result<()> {
+    // Compared literally: LIKE would treat `_` and `%` in names as wildcards.
+    conn.execute(
+        "UPDATE OR IGNORE file_tags
+         SET path = ?2 || substr(path, length(?1) + 1)
+         WHERE path = ?1
+            OR (substr(path, 1, length(?1)) = ?1
+                AND instr(?3, nullif(substr(path, length(?1) + 1, 1), '')) > 0)",
+        params![old_key, new_key, separators],
+    )?;
     Ok(())
 }
 
@@ -484,6 +496,51 @@ mod tests {
                 .get::<_, i64>(0))
                 .unwrap(),
             2
+        );
+    }
+
+    fn tagged(paths: &[&str]) -> Connection {
+        let conn = open(Path::new(":memory:")).unwrap();
+        create_tag_with_paths(
+            &conn,
+            "Art",
+            [1, 2, 3],
+            None,
+            &paths.iter().map(PathBuf::from).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        conn
+    }
+
+    fn tagged_paths(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT path FROM file_tags ORDER BY path")
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn renaming_a_folder_keeps_tags_on_files_below_windows_separators() {
+        let conn = tagged(&[r"C:\art", r"C:\art\a.png", r"C:\art\sub\b.png"]);
+        rename_path(&conn, r"C:\art", r"C:\paintings", r"\/").unwrap();
+        assert_eq!(
+            tagged_paths(&conn),
+            [
+                r"C:\paintings",
+                r"C:\paintings\a.png",
+                r"C:\paintings\sub\b.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn renaming_a_folder_leaves_tags_of_lookalike_folders_alone() {
+        let conn = tagged(&["/w/my_art/a.png", "/w/my-art/b.png", "/w/MY_ART/c.png"]);
+        rename_path(&conn, "/w/my_art", "/w/new", "/").unwrap();
+        assert_eq!(
+            tagged_paths(&conn),
+            ["/w/MY_ART/c.png", "/w/my-art/b.png", "/w/new/a.png"]
         );
     }
 }

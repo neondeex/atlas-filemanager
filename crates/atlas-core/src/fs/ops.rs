@@ -9,6 +9,25 @@ use std::sync::Arc;
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn renaming_never_replaces_an_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("from.txt"), root.path().join("to.txt"));
+        std::fs::write(&from, "from").unwrap();
+        std::fs::write(&to, "to").unwrap();
+        let error = rename_file(from.clone(), to.clone()).await.unwrap_err();
+        assert_eq!(error.path, from);
+        assert_eq!(error.kind, OpErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "from");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "to");
+
+        let free = root.path().join("free.txt");
+        assert_eq!(rename_file(from.clone(), free.clone()).await.unwrap(), free);
+        assert!(!from.exists());
+        assert_eq!(std::fs::read_to_string(&free).unwrap(), "from");
+    }
+
     #[test]
     fn delete_reports_only_successful_paths_and_preserves_cancelled_sources() {
         let stamp = std::time::SystemTime::now()
@@ -158,24 +177,38 @@ pub async fn delete_files(
     });
 }
 
-pub async fn rename_file(
-    from: PathBuf,
-    to: PathBuf,
-    op_id: u64,
-    tx: flume::Sender<BgResult>,
-    affected_tabs: Vec<TabId>,
-) {
-    let result = tokio::fs::rename(&from, &to).await.map_err(|e| {
-        vec![OpError {
-            path: from.clone(),
-            kind: super::transfer::io_error_kind(&e),
-        }]
-    });
-    let _ = tx.send(BgResult::OpComplete {
-        id: op_id,
-        result,
-        affected_tabs,
-    });
+/// Rename an entry and return its new path, without replacing an existing entry.
+/// Where the file system supports it, that includes one created at the last moment.
+#[cfg(unix)]
+pub async fn rename_file(from: PathBuf, to: PathBuf) -> Result<PathBuf, OpError> {
+    let path = from.clone();
+    let renamed = tokio::task::spawn_blocking(move || rename_no_replace(&from, &to).map(|()| to));
+    renamed
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result)
+        .map_err(|error| OpError {
+            path,
+            kind: super::transfer::io_error_kind(&error),
+        })
+}
+
+#[cfg(unix)]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // Some network and FUSE file systems, such as NFS, don't support the flag.
+        // Checking first leaves a tiny gap, but refusing would end renaming there.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            if to.symlink_metadata().is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            #[allow(clippy::disallowed_methods)] // reason: runs on the blocking pool
+            std::fs::rename(from, to)
+        }
+        result => result.map_err(Into::into),
+    }
 }
 
 pub async fn create_dir(

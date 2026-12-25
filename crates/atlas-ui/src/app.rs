@@ -459,6 +459,8 @@ pub struct App {
     pub(crate) pending_batch_select: Option<(TileId, Vec<PathBuf>, std::time::Instant)>,
     /// Details-view column widths, shared across all panes.
     pub(crate) col_widths: ColWidths,
+    /// Undo and redo requests made while renames were still running.
+    pub(crate) waiting_history: std::collections::VecDeque<fn(&mut Self)>,
     pub(crate) typed_selection: Option<(atlas_model::pane::TabId, String, Instant)>,
     /// Windows: Win+E opens Atlas. Linux: Atlas is the default file manager.
     #[cfg(any(windows, target_os = "linux"))]

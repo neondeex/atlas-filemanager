@@ -184,6 +184,13 @@ pub enum BgResult {
         result: Result<(), Vec<crate::ops::OpError>>,
         affected_tabs: Vec<TabId>,
     },
+    /// A run of renames ended; each step reported its own `OpComplete` before.
+    /// Pairs are (old, new) in the direction of the run.
+    RenamesComplete {
+        id: u64,
+        done: Vec<(PathBuf, PathBuf)>,
+        failed: Vec<(PathBuf, PathBuf)>,
+    },
     /// Only paths whose delete/trash operation actually succeeded.
     PathsDeleted(Vec<PathBuf>),
     /// Successfully restored destinations; failures arrive separately via OpComplete.

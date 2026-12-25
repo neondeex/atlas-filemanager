@@ -1,12 +1,14 @@
 use crate::app::App;
 use atlas_core::fs::transfer::{self, TransferPair};
+use atlas_model::app_state::BgResult;
 use atlas_model::layout_tree::{Tile, TileId};
 use atlas_model::ops::{
     ConflictPolicy, Resolution, TransferConflictState, TransferKind, TransferOrigin,
     TransferRequest,
 };
 use atlas_model::overlay::{Toast, ToastKind};
-use atlas_model::undo::UndoEntry;
+use atlas_model::undo::{RenameRun, UndoEntry};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// A system clipboard read: its text, its files with the cut flag, and whether
@@ -148,43 +150,103 @@ pub(crate) fn rename_target_error(from: &std::path::Path, to: &std::path::Path) 
     None
 }
 
-/// Ordered rename steps for a batch. Names may chain or swap (`1→2, 2→3`), so any
-/// file whose target is another batch member's current name first parks under a
-/// temporary name; everything else renames directly; parked files finish last.
-pub(crate) fn plan_batch_renames(
-    pairs: &[(std::path::PathBuf, std::path::PathBuf)],
-) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
-    use std::path::PathBuf;
-    let moving: Vec<&PathBuf> = pairs.iter().map(|(from, _)| from).collect();
-    let clashes = |from: &PathBuf, to: &PathBuf| {
-        from != to
-            && moving
-                .iter()
-                .any(|other| crate::app::ops::same_path(other, to))
-    };
-    let mut parked = Vec::new();
-    let mut direct = Vec::new();
-    let mut first = Vec::new();
-    for (index, (from, to)) in pairs.iter().enumerate() {
-        if from == to {
-            continue;
+/// First problem that makes a set of renames unsafe. Names may move onto each
+/// other's old names, but never onto an entry outside the set.
+fn batch_target_error(pairs: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let moving: HashSet<PathBuf> = pairs.iter().map(|(from, _)| path_key(from)).collect();
+    pairs
+        .iter()
+        .filter(|(from, to)| from != to && !moving.contains(&path_key(to)))
+        .find_map(|(from, to)| rename_target_error(from, to))
+}
+
+/// Ordered rename steps for a batch. Names may chain (`1→2, 2→3`), so a file
+/// goes after the one that holds its new name. In a swap every name is held, so
+/// the first file parks under a temporary name and finishes last.
+pub(crate) fn plan_batch_renames(pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let targets: HashSet<PathBuf> = pairs.iter().map(|(_, to)| path_key(to)).collect();
+    let holders: HashMap<PathBuf, usize> = pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, (from, to))| from != to)
+        .map(|(index, (from, _))| (path_key(from), index))
+        .collect();
+    let mut planned = vec![false; pairs.len()];
+    let mut temp_number = 0u32;
+    let mut steps = Vec::new();
+    for (start, (from, to)) in pairs.iter().enumerate() {
+        let mut chain = Vec::new();
+        let mut next = (from != to).then_some(start);
+        while let Some(index) = next.filter(|&index| !planned[index]) {
+            planned[index] = true;
+            chain.push(index);
+            next = holders.get(&path_key(&pairs[index].1)).copied();
         }
-        if clashes(from, to) {
-            let mut n = index;
+        let swap = chain.len() > 1 && next == Some(start);
+        let mut ordered = chain.iter().rev().map(|&index| pairs[index].clone());
+        if swap {
             let temp = loop {
-                let candidate = from.with_file_name(format!(".atlas-rename-{n}.tmp"));
-                if candidate.symlink_metadata().is_err() {
-                    break candidate;
+                let temp = from.with_file_name(format!(".atlas-rename-{temp_number}.tmp"));
+                temp_number += 1;
+                if !targets.contains(&path_key(&temp)) && temp.symlink_metadata().is_err() {
+                    break temp;
                 }
-                n += pairs.len().max(1);
             };
-            first.push((from.clone(), temp.clone()));
-            parked.push((temp, to.clone()));
+            steps.push((from.clone(), temp.clone()));
+            steps.extend(ordered.by_ref().take(chain.len() - 1));
+            steps.push((temp, to.clone()));
         } else {
-            direct.push((from.clone(), to.clone()));
+            steps.extend(ordered);
         }
     }
-    first.into_iter().chain(direct).chain(parked).collect()
+    steps
+}
+
+/// Run planned `steps` and return the (old, new) pairs that were renamed.
+/// `rename` performs one step and returns the new path. After a failure, files
+/// whose new name is still held keep their old name, and a swap is taken back,
+/// so that no file stays under a temporary name.
+async fn run_rename_steps<F, R>(
+    steps: Vec<(PathBuf, PathBuf)>,
+    mut rename: F,
+) -> Vec<(PathBuf, PathBuf)>
+where
+    F: FnMut(PathBuf, PathBuf) -> R,
+    R: std::future::Future<Output = Option<PathBuf>>,
+{
+    let mut held = HashSet::new();
+    let mut log: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (from, to) in steps {
+        if !held.contains(&path_key(&to)) {
+            if let Some(new) = rename(from.clone(), to).await {
+                log.push((from, new));
+                continue;
+            }
+        }
+        if let Some(parked) = log.iter().position(|(_, new)| *new == from) {
+            let mut stuck = Vec::new();
+            for (old, new) in log.split_off(parked).into_iter().rev() {
+                let now = rename(new.clone(), old.clone()).await.unwrap_or(new);
+                if now != old {
+                    stuck.push((old, now));
+                }
+            }
+            log.extend(stuck.into_iter().rev());
+        }
+        held.insert(path_key(&from));
+    }
+    // A parked file took two steps; report it once, with the name it had first.
+    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut current: HashMap<PathBuf, usize> = HashMap::new();
+    for (from, to) in log {
+        let index = current.remove(&from).unwrap_or_else(|| {
+            done.push((from.clone(), from));
+            done.len() - 1
+        });
+        done[index].1 = to.clone();
+        current.insert(to, index);
+    }
+    done
 }
 
 #[cfg(windows)]
@@ -347,97 +409,286 @@ type PasteSource = (
     TransferOrigin,
 );
 
-fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    transfer::paths_equal_ci(a, b)
+/// Whether nothing exists at `path`. A path that can't be checked may still exist.
+fn is_gone(path: &std::path::Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// `path` as a map key: names that differ only in case are one entry on Windows.
+fn path_key(path: &std::path::Path) -> PathBuf {
+    if cfg!(windows) {
+        path.to_string_lossy().to_lowercase().into()
+    } else {
+        path.to_path_buf()
+    }
 }
 
 #[cfg(test)]
-mod batch_plan_tests {
-    use super::plan_batch_renames;
-    use std::path::PathBuf;
+#[allow(clippy::disallowed_methods)]
+mod batch_rename_tests {
+    use super::{batch_target_error, plan_batch_renames, run_rename_steps};
+    use std::path::{Path, PathBuf};
 
-    fn p(name: &str) -> PathBuf {
-        PathBuf::from("dir").join(name)
+    type Pairs = Vec<(PathBuf, PathBuf)>;
+
+    fn pairs(dir: &Path, names: &[(&str, &str)]) -> Pairs {
+        names
+            .iter()
+            .map(|(from, to)| (dir.join(from), dir.join(to)))
+            .collect()
+    }
+
+    fn reversed(pairs: &[(PathBuf, PathBuf)]) -> Pairs {
+        pairs.iter().map(|(a, b)| (b.clone(), a.clone())).collect()
     }
 
     #[test]
-    fn shifted_numbers_park_before_landing() {
-        let steps = plan_batch_renames(&[(p("01.png"), p("02.png")), (p("02.png"), p("03.png"))]);
-        // 01→02 lands on a member, so it parks; 02→03 is free and goes first
-        // (vacating 02) before the parked file finishes.
-        assert_eq!(steps.len(), 3);
-        assert_eq!(steps[0].0, p("01.png"));
-        assert!(steps[0].1.to_string_lossy().contains(".atlas-rename-"));
-        assert_eq!(steps[1], (p("02.png"), p("03.png")));
-        assert_eq!(steps[2].1, p("02.png"));
+    fn a_file_goes_after_the_one_that_holds_its_name() {
+        let dir = Path::new("dir");
+        let steps = plan_batch_renames(&pairs(dir, &[("1", "2"), ("2", "3"), ("3", "4")]));
+        assert_eq!(steps, pairs(dir, &[("3", "4"), ("2", "3"), ("1", "2")]));
+        let steps = plan_batch_renames(&pairs(dir, &[("2", "3"), ("1", "2")]));
+        assert_eq!(steps, pairs(dir, &[("2", "3"), ("1", "2")]));
     }
 
     #[test]
     fn independent_renames_stay_direct_and_noops_vanish() {
-        let steps = plan_batch_renames(&[(p("a.png"), p("b.png")), (p("c.png"), p("c.png"))]);
-        assert_eq!(steps, vec![(p("a.png"), p("b.png"))]);
+        let dir = Path::new("dir");
+        let steps = plan_batch_renames(&pairs(dir, &[("a", "b"), ("c", "c")]));
+        assert_eq!(steps, pairs(dir, &[("a", "b")]));
+    }
+
+    #[test]
+    fn a_swap_parks_one_file_under_a_name_no_other_file_gets() {
+        let dir = Path::new("dir");
+        let temp = ".atlas-rename-1.tmp";
+        let steps = plan_batch_renames(&pairs(
+            dir,
+            &[("1", "2"), ("2", "1"), ("3", ".atlas-rename-0.tmp")],
+        ));
+        assert_eq!(
+            steps,
+            pairs(
+                dir,
+                &[
+                    ("1", temp),
+                    ("2", "1"),
+                    (temp, "2"),
+                    ("3", ".atlas-rename-0.tmp")
+                ]
+            )
+        );
+    }
+
+    /// A folder of files that contain their first name.
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Folder {
+        fn new(test: &str, names: &[&str]) -> Self {
+            let name = format!("atlas-batch-{test}-{}", std::process::id());
+            let folder = Self(std::env::temp_dir().join(name));
+            let _ = std::fs::remove_dir_all(&folder.0);
+            std::fs::create_dir_all(&folder.0).unwrap();
+            for name in names {
+                std::fs::write(folder.0.join(name), name).unwrap();
+            }
+            folder
+        }
+
+        /// Run a batch in which the step between the `blocked` names fails.
+        async fn run(&self, pairs: &[(PathBuf, PathBuf)], blocked: (&str, &str)) -> Pairs {
+            run_rename_steps(plan_batch_renames(pairs), |from, to| {
+                assert!(to.symlink_metadata().is_err(), "{to:?} would be replaced");
+                let blocked = from.ends_with(blocked.0) && to.ends_with(blocked.1);
+                let renamed = !blocked && std::fs::rename(&from, &to).is_ok();
+                std::future::ready(renamed.then_some(to))
+            })
+            .await
+        }
+
+        /// `name=content` of every file, in order.
+        fn files(&self) -> Vec<String> {
+            let mut files: Vec<_> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    format!("{name}={}", std::fs::read_to_string(path).unwrap())
+                })
+                .collect();
+            files.sort();
+            files
+        }
+    }
+
+    const NOTHING: (&str, &str) = ("none", "none");
+
+    #[tokio::test]
+    async fn undoing_a_batch_restores_every_name() {
+        for names in [
+            &[("1", "2"), ("2", "3")][..],
+            &[("1", "2"), ("2", "1")],
+            &[("1", "2"), ("2", "3"), ("3", "1")],
+        ] {
+            let sources: Vec<_> = names.iter().map(|(from, _)| *from).collect();
+            let folder = Folder::new("undo", &sources);
+            let before = folder.files();
+            let batch = pairs(&folder.0, names);
+            let mut done = folder.run(&batch, NOTHING).await;
+            done.sort();
+            assert_eq!(done, batch);
+            for (from, to) in names {
+                assert!(folder.files().contains(&format!("{to}={from}")));
+            }
+            folder.run(&reversed(&done), NOTHING).await;
+            assert_eq!(folder.files(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_failure_the_renamed_files_can_still_be_undone() {
+        let folder = Folder::new("failure", &["1", "2", "3", "a"]);
+        let before = folder.files();
+        let batch = pairs(&folder.0, &[("1", "2"), ("2", "3"), ("3", "4"), ("a", "b")]);
+        let done = folder.run(&batch, ("3", "4")).await;
+        assert_eq!(done, pairs(&folder.0, &[("a", "b")]));
+        assert_eq!(folder.files(), ["1=1", "2=2", "3=3", "b=a"]);
+
+        let undo = reversed(&done);
+        assert_eq!(batch_target_error(&undo), None);
+        folder.run(&undo, NOTHING).await;
+        assert_eq!(folder.files(), before);
+    }
+
+    #[tokio::test]
+    async fn a_swap_that_fails_halfway_is_taken_back() {
+        let folder = Folder::new("swap", &["1", "2", "3"]);
+        let before = folder.files();
+        let batch = pairs(&folder.0, &[("1", "2"), ("2", "3"), ("3", "1")]);
+        for (from, to) in plan_batch_renames(&batch) {
+            let blocked = (from.file_name().unwrap(), to.file_name().unwrap());
+            let blocked = (blocked.0.to_str().unwrap(), blocked.1.to_str().unwrap());
+            assert_eq!(folder.run(&batch, blocked).await, Pairs::new());
+            assert_eq!(folder.files(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_comes_back_under_another_name_stays_in_the_history() {
+        let dir = Path::new("dir");
+        let steps = plan_batch_renames(&pairs(dir, &[("1", "2"), ("2", "1")]));
+        let done = run_rename_steps(steps, |from, to| {
+            let new = match (from.ends_with("1"), to.ends_with("2")) {
+                (true, true) => Some(dir.join("2 (1)")),
+                (false, true) => None,
+                _ => Some(to),
+            };
+            std::future::ready(new)
+        });
+        assert_eq!(done.await, pairs(dir, &[("2", "2 (1)")]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_missing_file_counts_as_gone() {
+        let folder = Folder::new("gone", &["1"]);
+        assert!(super::is_gone(&folder.0.join("2")));
+        assert!(!super::is_gone(&folder.0.join("1")));
+        // Checking this path fails, but not because nothing is there.
+        assert!(!super::is_gone(&folder.0.join("1/2")));
+    }
+
+    #[tokio::test]
+    async fn a_name_that_was_taken_again_is_refused() {
+        let folder = Folder::new("taken", &["1", "2"]);
+        let batch = pairs(&folder.0, &[("1", "2"), ("2", "3")]);
+        let done = folder.run(&batch, NOTHING).await;
+        std::fs::write(folder.0.join("1"), "new").unwrap();
+        assert!(batch_target_error(&reversed(&done)).is_some());
     }
 }
 
 impl App {
-    /// Rename many files in one ordered task (see [`plan_batch_renames`]); each step
-    /// reports like a normal rename so the listing refreshes as before.
+    /// Rename many files in one ordered task (see [`plan_batch_renames`]). The
+    /// whole batch is a single undo step.
     pub(crate) fn rename_batch(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
-        if !self.allow_edition_action(atlas_model::edition::Feature::BatchRename, pairs.len()) {
-            return;
+        if self.allow_edition_action(atlas_model::edition::Feature::BatchRename, pairs.len()) {
+            self.run_renames(pairs, RenameRun::New);
         }
-        let moving: Vec<PathBuf> = pairs.iter().map(|(from, _)| from.clone()).collect();
-        for (from, to) in &pairs {
-            if from == to || moving.iter().any(|other| same_path(other, to)) {
-                continue;
-            }
-            if let Some(error) = rename_target_error(from, to) {
-                self.toast_error(error);
-                return;
-            }
+    }
+
+    /// Rename every pair unless that would replace an unrelated existing entry,
+    /// which is reported instead. The history and the tags follow only the files
+    /// that were renamed. Returns whether the run started.
+    fn run_renames(&mut self, mut pairs: Vec<(PathBuf, PathBuf)>, run: RenameRun) -> bool {
+        pairs.retain(|(from, to)| from != to);
+        if let Some(error) = batch_target_error(&pairs) {
+            self.toast_error(error);
+            return false;
         }
         let steps = plan_batch_renames(&pairs);
-        for (from, to) in &pairs {
-            if from != to {
-                self.state.ops.undo_stack.push(UndoEntry::Rename {
-                    from: from.clone(),
-                    to: to.clone(),
-                });
-                let _ = self
-                    .tag_db_tx
-                    .send(atlas_core::fs::tag_db::TagDbCmd::RenamePath {
-                        old: from.clone(),
-                        new: to.clone(),
-                    });
-            }
-        }
-        let jobs: Vec<_> = steps
-            .into_iter()
-            .map(|(from, to)| {
-                let op_id = self.state.next_op_id();
-                let affected = self.affected_tabs_for_path(&from);
-                (from, to, op_id, affected)
-            })
+        let mut affected: Vec<TileId> = pairs
+            .iter()
+            .flat_map(|(from, _)| self.affected_tabs_for_path(from))
             .collect();
+        affected.sort_unstable();
+        affected.dedup();
+        let op_id = self.state.next_op_id();
+        self.state
+            .ops
+            .undo_stack
+            .start_renames(op_id, run, pairs.clone());
         let tx = self.tx.clone();
+        let tags = self.tag_db_tx.clone();
         #[cfg(windows)]
         let owner = self.hwnd;
         self.rt.spawn(async move {
-            for (from, to, op_id, affected) in jobs {
-                #[cfg(windows)]
-                crate::shell_file_operation::rename_file(
-                    from,
-                    to,
-                    op_id,
-                    tx.clone(),
-                    affected,
-                    owner,
-                )
-                .await;
-                #[cfg(not(windows))]
-                atlas_core::fs::ops::rename_file(from, to, op_id, tx.clone(), affected).await;
-            }
+            let done = run_rename_steps(steps, |from, to| {
+                let (tx, tags, affected_tabs) = (tx.clone(), tags.clone(), affected.clone());
+                async move {
+                    #[cfg(windows)]
+                    let result =
+                        crate::shell_file_operation::rename_file(from.clone(), to, owner).await;
+                    #[cfg(not(windows))]
+                    let result = atlas_core::fs::ops::rename_file(from.clone(), to).await;
+                    // Tags of the path and its subtree move before the listing
+                    // refresh asks for them.
+                    if let Ok(new) = &result {
+                        let _ = tags.send(atlas_core::fs::tag_db::TagDbCmd::RenamePath {
+                            old: from,
+                            new: new.clone(),
+                        });
+                    }
+                    let (new, result) = match result {
+                        Ok(new) => (Some(new), Ok(())),
+                        Err(error) => (None, Err(vec![error])),
+                    };
+                    let _ = tx.send(BgResult::OpComplete {
+                        id: op_id,
+                        result,
+                        affected_tabs,
+                    });
+                    new
+                }
+            })
+            .await;
+            let renamed: HashSet<&PathBuf> = done.iter().map(|(from, _)| from).collect();
+            // A file that is gone can never be renamed: don't offer it again.
+            pairs.retain(|(from, _)| !renamed.contains(from) && !is_gone(from));
+            let _ = tx.send(BgResult::RenamesComplete {
+                id: op_id,
+                failed: pairs,
+                done,
+            });
         });
+        true
     }
 
     /// Paste shortcut: a `.lnk` on Windows, a symbolic link on Linux, for each
@@ -1384,34 +1635,7 @@ impl App {
     }
 
     pub(crate) fn rename_file(&mut self, from: PathBuf, to: PathBuf) {
-        // Renaming onto an existing entry would fail (or worse); only the
-        // case-change of the same file is allowed.
-        if let Some(error) = rename_target_error(&from, &to) {
-            self.toast_error(error);
-            return;
-        }
-        self.state.ops.undo_stack.push(UndoEntry::Rename {
-            from: from.clone(),
-            to: to.clone(),
-        });
-        // Keep any tags attached to the renamed path (and its subtree).
-        let _ = self
-            .tag_db_tx
-            .send(atlas_core::fs::tag_db::TagDbCmd::RenamePath {
-                old: from.clone(),
-                new: to.clone(),
-            });
-        let op_id = self.state.next_op_id();
-        let affected = self.affected_tabs_for_path(&from);
-        let tx = self.tx.clone();
-        #[cfg(windows)]
-        let owner = self.hwnd;
-        self.rt.spawn(async move {
-            #[cfg(windows)]
-            crate::shell_file_operation::rename_file(from, to, op_id, tx, affected, owner).await;
-            #[cfg(not(windows))]
-            atlas_core::fs::ops::rename_file(from, to, op_id, tx, affected).await;
-        });
+        self.run_renames(vec![(from, to)], RenameRun::New);
     }
 
     pub(crate) fn create_dir(&mut self, path: PathBuf) {
@@ -1468,27 +1692,42 @@ impl App {
     // Undo / redo
     // -----------------------------------------------------------------------
 
+    /// Whether the history can change now. While renames are running it can't tell
+    /// what the last step is, so `action` runs after them.
+    fn history_ready(&mut self, action: fn(&mut Self)) -> bool {
+        let ready = self.state.ops.undo_stack.running.is_empty();
+        if !ready {
+            self.waiting_history.push_back(action);
+        }
+        ready
+    }
+
+    /// Run the undo and redo requests that waited for renames to finish.
+    pub(crate) fn run_waiting_history(&mut self) {
+        while self.state.ops.undo_stack.running.is_empty() {
+            let Some(action) = self.waiting_history.pop_front() else {
+                return;
+            };
+            action(self);
+        }
+    }
+
     pub(crate) fn undo(&mut self) {
+        if !self.history_ready(Self::undo) {
+            return;
+        }
         if let Some(entry) = self.state.ops.undo_stack.undo.pop_back() {
             match &entry {
-                UndoEntry::Rename { from, to } => {
-                    let from = from.clone();
-                    let to = to.clone();
-                    let op_id = self.state.next_op_id();
-                    let affected = self.affected_tabs_for_path(&to);
-                    let tx = self.tx.clone();
-                    // Reverse: rename 'to' back to 'from'
-                    #[cfg(windows)]
-                    let owner = self.hwnd;
-                    self.rt.spawn(async move {
-                        #[cfg(windows)]
-                        crate::shell_file_operation::rename_file(
-                            to, from, op_id, tx, affected, owner,
-                        )
-                        .await;
-                        #[cfg(not(windows))]
-                        atlas_core::fs::ops::rename_file(to, from, op_id, tx, affected).await;
-                    });
+                UndoEntry::Rename { pairs } => {
+                    let reversed: Vec<_> = pairs
+                        .iter()
+                        .map(|(from, to)| (to.clone(), from.clone()))
+                        .collect();
+                    if !self.run_renames(reversed, RenameRun::Undo) {
+                        self.state.ops.undo_stack.undo.push_back(entry);
+                    }
+                    // The finished run records what it renamed.
+                    return;
                 }
                 UndoEntry::Move { pairs } => {
                     // Reverse each executed pair exactly: dst goes back to src.
@@ -1538,6 +1777,9 @@ impl App {
     }
 
     pub(crate) fn redo(&mut self) {
+        if !self.history_ready(Self::redo) {
+            return;
+        }
         if let Some(entry) = self.state.ops.undo_stack.redo.pop_back() {
             match &entry {
                 UndoEntry::Move { pairs } => {
@@ -1546,23 +1788,11 @@ impl App {
                 UndoEntry::Copy { pairs } => {
                     self.spawn_transfer_exact(pairs.clone(), TransferKind::Copy);
                 }
-                UndoEntry::Rename { from, to } => {
-                    let op_id = self.state.next_op_id();
-                    let affected = self.affected_tabs_for_path(from);
-                    let tx = self.tx.clone();
-                    let from = from.clone();
-                    let to = to.clone();
-                    #[cfg(windows)]
-                    let owner = self.hwnd;
-                    self.rt.spawn(async move {
-                        #[cfg(windows)]
-                        crate::shell_file_operation::rename_file(
-                            from, to, op_id, tx, affected, owner,
-                        )
-                        .await;
-                        #[cfg(not(windows))]
-                        atlas_core::fs::ops::rename_file(from, to, op_id, tx, affected).await;
-                    });
+                UndoEntry::Rename { pairs } => {
+                    if !self.run_renames(pairs.clone(), RenameRun::Redo) {
+                        self.state.ops.undo_stack.redo.push_back(entry);
+                    }
+                    return;
                 }
                 UndoEntry::Trash { paths } => {
                     self.delete_files_opts(paths.clone(), true, false);

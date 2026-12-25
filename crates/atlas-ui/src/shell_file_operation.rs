@@ -898,35 +898,35 @@ pub(crate) async fn delete_files(
     });
 }
 
+/// Rename an entry and return its new path, which differs from `to` when the
+/// user picks another name in a system dialog.
 pub(crate) async fn rename_file(
     from: PathBuf,
     to: PathBuf,
-    id: u64,
-    tx: flume::Sender<atlas_model::app_state::BgResult>,
-    affected_tabs: Vec<atlas_model::pane::TabId>,
     owner: Option<isize>,
-) {
+) -> Result<PathBuf, OpError> {
     let operation = Operation::Rename {
         source: from.clone(),
-        destination: to,
+        destination: to.clone(),
     };
-    let result = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         execute(operation, owner, Arc::new(AtomicBool::new(false)), true)
     })
-    .await;
-    let result = match result {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => Err(vec![error]),
-        Err(error) => Err(vec![OpError {
+    .await
+    .unwrap_or_else(|error| {
+        Err(OpError {
             path: from,
             kind: OpErrorKind::Msg(error.to_string()),
-        }]),
-    };
-    let _ = tx.send(atlas_model::app_state::BgResult::OpComplete {
-        id,
-        result,
-        affected_tabs,
-    });
+        })
+    })
+    // Only the name can differ. The Shell may spell the folder in another way than
+    // the listing does, which would hide that it is the same entry.
+    .map(
+        |destination| match destination.as_deref().and_then(Path::file_name) {
+            Some(name) => to.with_file_name(name),
+            None => to,
+        },
+    )
 }
 
 #[cfg(test)]

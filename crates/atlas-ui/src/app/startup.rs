@@ -1052,6 +1052,7 @@ impl App {
             batch_blink_origin: std::time::Instant::now(),
             batch_blink_visible: true,
             col_widths: details_prefs.widths,
+            waiting_history: std::collections::VecDeque::new(),
             typed_selection: None,
             #[cfg(any(windows, target_os = "linux"))]
             win_e_enabled: false,

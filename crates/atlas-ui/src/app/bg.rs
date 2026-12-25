@@ -1564,6 +1564,10 @@ impl App {
                     // events; notify all panes now so they can show loading state.
                     info.notify_all = true;
                 }
+                BgResult::RenamesComplete { id, done, failed } => {
+                    self.state.ops.undo_stack.finish_renames(id, done, failed);
+                    self.run_waiting_history();
+                }
                 BgResult::ClipboardPerformed { effect, paths } => {
                     // A paste target consumed our clipboard cut/copy.
                     // effect 2 (MOVE) = unoptimized move: we must trash sources.

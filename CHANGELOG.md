@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Undoing a rename never replaces another file that has taken the old name since, a batch rename is undone in one step, and tags follow the files that were renamed, also inside renamed folders on Windows.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added
