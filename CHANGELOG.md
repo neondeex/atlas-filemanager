@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Atlas no longer freezes for seconds while thousands of files are copied into, extracted into or deleted from a folder it shows.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

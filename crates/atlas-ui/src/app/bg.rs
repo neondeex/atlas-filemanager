@@ -3,8 +3,8 @@
 
 use atlas_model::layout_tree::{Tile, TileId};
 use atlas_model::overlay::{Toast, ToastKind};
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
@@ -1255,27 +1255,23 @@ impl App {
                     }
                     self.nucleo.reset();
                     self.goto_index_root = None;
+                    // The changes are inside this folder, so it covers their sizes too.
                     self.invalidate_folder_sizes_for(&directory);
                     for change in &changes {
                         match change {
                             atlas_model::app_state::FsChange::Remove(path) => {
-                                self.invalidate_folder_sizes_for(path);
                                 self.thumb_textures.remove(path)
                             }
                             atlas_model::app_state::FsChange::Upsert(entry) => {
-                                let p = entry.path();
-                                self.invalidate_folder_sizes_for(&p);
-                                self.thumb_textures.remove(&p)
+                                self.thumb_textures.remove(&entry.path())
                             }
                             atlas_model::app_state::FsChange::Rename { from, entry } => {
-                                let p = entry.path();
-                                self.invalidate_folder_sizes_for(from);
-                                self.invalidate_folder_sizes_for(&p);
                                 self.thumb_textures.remove(from);
-                                self.thumb_textures.remove(&p);
+                                self.thumb_textures.remove(&entry.path());
                             }
                         }
                     }
+                    let renames = renamed_paths(&changes);
                     let show_hidden = self.state.settings.show_hidden;
                     let ids: Vec<_> = self.state.tab_states.keys().copied().collect();
                     for id in ids {
@@ -1311,7 +1307,7 @@ impl App {
                         // included) and the first visible row stays put.
                         self.mutate_tab_with(
                             id,
-                            |path| renamed_path(&path, &changes),
+                            |path| renames.get(path.as_path()).cloned().unwrap_or(path),
                             |ts| {
                                 if listing {
                                     let mut entries = ts.entries.to_vec();
@@ -2066,15 +2062,18 @@ impl App {
     }
 }
 
-fn renamed_path(path: &std::path::Path, changes: &[atlas_model::app_state::FsChange]) -> PathBuf {
-    changes.iter().fold(path.to_path_buf(), |path, change| {
+/// The path each renamed file ends up with.
+fn renamed_paths(changes: &[atlas_model::app_state::FsChange]) -> HashMap<&Path, PathBuf> {
+    let mut renamed = HashMap::new();
+    // Backwards, so that a file renamed twice finds its last name.
+    for change in changes.iter().rev() {
         if let atlas_model::app_state::FsChange::Rename { from, entry } = change {
-            if *from == path {
-                return entry.path();
-            }
+            let to = entry.path();
+            let to = renamed.get(to.as_path()).cloned().unwrap_or(to);
+            renamed.insert(from.as_path(), to);
         }
-        path
-    })
+    }
+    renamed
 }
 
 fn apply_directory_delta(
@@ -2082,26 +2081,32 @@ fn apply_directory_delta(
     changes: &[atlas_model::app_state::FsChange],
 ) {
     use atlas_model::app_state::FsChange;
+    // Copying or deleting many files sends thousands of changes at once: look every
+    // entry up once instead of searching the whole folder for each change.
+    let mut slots: Vec<_> = std::mem::take(entries).into_iter().map(Some).collect();
+    let mut positions: HashMap<PathBuf, usize> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((entry.as_ref()?.path(), index)))
+        .collect();
     for change in changes {
-        match change {
-            FsChange::Remove(path) => entries.retain(|entry| entry.path() != *path),
-            FsChange::Rename { from, entry } => {
-                entries
-                    .retain(|existing| existing.path() != *from && existing.path() != entry.path());
-                entries.push(entry.clone());
+        let (gone, entry) = match change {
+            FsChange::Remove(path) => (Some(path), None),
+            FsChange::Rename { from, entry } => (Some(from), Some(entry)),
+            FsChange::Upsert(entry) => (None, Some(entry)),
+        };
+        if let Some(index) = gone.and_then(|path| positions.remove(path)) {
+            slots[index] = None;
+        }
+        if let Some(entry) = entry {
+            let index = *positions.entry(entry.path()).or_insert(slots.len());
+            if index == slots.len() {
+                slots.push(None);
             }
-            FsChange::Upsert(entry) => {
-                if let Some(existing) = entries
-                    .iter_mut()
-                    .find(|existing| existing.path() == entry.path())
-                {
-                    *existing = entry.clone();
-                } else {
-                    entries.push(entry.clone());
-                }
-            }
+            slots[index] = Some(entry.clone());
         }
     }
+    entries.extend(slots.into_iter().flatten());
 }
 
 fn toast_alive(toast: &Toast) -> bool {
@@ -2156,10 +2161,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("a", Some(10)), ("d", Some(2)), ("e", Some(6))]
         );
+        let renames = super::renamed_paths(&changes);
         assert_eq!(
-            super::renamed_path(std::path::Path::new("b"), &changes),
-            std::path::PathBuf::from("d")
+            renames[std::path::Path::new("b")],
+            std::path::Path::new("d")
         );
+        assert_eq!(renames.len(), 1);
+    }
+
+    #[test]
+    fn a_batch_of_changes_is_applied_in_order() {
+        use atlas_model::app_state::FsChange;
+        let rename = |from: &str, to: &str| FsChange::Rename {
+            from: from.into(),
+            entry: entry(to, 1),
+        };
+        // Swap `a` and `b`, replace `c` by renaming `d`, and remove and re-create `e`.
+        let changes = [
+            rename("a", "tmp"),
+            rename("b", "a"),
+            rename("tmp", "b"),
+            rename("d", "c"),
+            FsChange::Remove("e".into()),
+            FsChange::Upsert(entry("e", 7)),
+        ];
+        let mut entries: Vec<_> = ["a", "b", "c", "d", "e"].map(|name| entry(name, 0)).into();
+        super::apply_directory_delta(&mut entries, &changes);
+        let mut entries: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.size()))
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            [
+                ("a", Some(1)),
+                ("b", Some(1)),
+                ("c", Some(1)),
+                ("e", Some(7))
+            ]
+        );
+        let renames = super::renamed_paths(&changes);
+        for (from, to) in [("a", "b"), ("b", "a"), ("d", "c")] {
+            assert_eq!(
+                renames[std::path::Path::new(from)],
+                std::path::Path::new(to)
+            );
+        }
     }
 
     #[test]
