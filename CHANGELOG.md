@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Subtitles: converting SAMI (`.smi`) or ASS to SRT or WebVTT no longer leaves blank lines inside a subtitle, which made players drop the rest of it.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

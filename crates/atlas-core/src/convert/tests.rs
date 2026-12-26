@@ -525,6 +525,24 @@ fn subtitle_pipeline_converts_without_engines_and_keeps_originals() {
 }
 
 #[test]
+fn line_breaks_in_sami_and_ass_do_not_cut_srt_cues() {
+    let dir = tempfile::tempdir().unwrap();
+    let sami = dir.path().join("movie.smi");
+    std::fs::write(&sami, "<SAMI><BODY>\n<SYNC Start=1000><P Class=KRCC>\n안녕하세요<br>\n반갑습니다\n<SYNC Start=2000><P Class=KRCC>&nbsp;\n<SYNC Start=3000><P Class=KRCC>\n다음<br>\n&nbsp;<br>\n자막\n<SYNC Start=4000><P Class=KRCC>&nbsp;\n</BODY></SAMI>\n").unwrap();
+    let ass = dir.path().join("show.ass");
+    std::fs::write(&ass, "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,안녕하세요\\N\\N반갑습니다\nDialogue: 0:00:03.00,0:00:04.00,다음\\N \\N자막\n").unwrap();
+    for source in [sami, ass] {
+        let report = run(&source, "srt");
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        assert_eq!(
+            std::fs::read_to_string(&report.outputs()[0]).unwrap(),
+            "1\n00:00:01,000 --> 00:00:02,000\n안녕하세요\n반갑습니다\n\n2\n00:00:03,000 --> 00:00:04,000\n다음\n자막\n\n",
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_subtitle_intervals_are_not_published() {
     let dir = tempfile::tempdir().unwrap();
     for (index, body) in [

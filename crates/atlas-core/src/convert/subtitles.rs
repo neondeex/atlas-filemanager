@@ -118,6 +118,13 @@ fn markup(text: &str) -> String {
     entities(&out).trim().to_owned()
 }
 
+fn without_blank_lines(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn ass_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -348,7 +355,9 @@ fn sami(text: &str) -> Result<Vec<Cue>> {
             .get(index + 1)
             .and_then(|m| m.get(0))
             .map_or(text.len(), |m| m.start());
-        events.push((number(&capture[1])?, markup(&text[matched.end()..end])));
+        // Most files have a line break in the source after each <br>.
+        let text = without_blank_lines(&markup(&text[matched.end()..end]));
+        events.push((number(&capture[1])?, text));
     }
     events_to_cues(events)
 }
@@ -480,7 +489,8 @@ fn write(cues: &[Cue], extension: &str) -> Result<String> {
                     index + 1,
                     timestamp(cue.start, separator, true),
                     timestamp(cue.end, separator, true),
-                    xml_escape(&cue.text)
+                    // A blank line would end the cue.
+                    xml_escape(&without_blank_lines(&cue.text))
                 )?;
             }
             "ass" => {
