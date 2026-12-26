@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Thumbnails: photos taken upright with a phone are no longer shown lying on their side in the grid, in folder previews and inside archives, and an image whose name has the wrong extension (a PNG called `.jpg`) gets a thumbnail.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

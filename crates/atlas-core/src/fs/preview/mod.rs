@@ -20,7 +20,7 @@ mod video;
 
 pub use archive::load_archive_preview;
 pub use audio::extract_audio_thumbnail;
-pub use image::decode_svg;
+pub use image::{decode_svg, image_thumbnail};
 pub use linux_thumb::freedesktop_thumbnail;
 pub use model3d::model_thumbnail;
 pub use pdf::{preview_pdf_public, preview_pdf_with_pdftoppm};

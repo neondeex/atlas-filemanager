@@ -631,15 +631,58 @@ fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
     } else if atlas_model::preview_cache::is_model_ext(&ext) {
         atlas_core::fs::preview::model_thumbnail(path, max_edge)
     } else {
-        image::open(path).ok().map(|img| {
-            let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-            let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-            (thumb.into_raw(), w, h)
-        })
+        atlas_core::fs::preview::image_thumbnail(path, max_edge)
     };
 
     #[cfg(target_os = "linux")]
     let result = result.or_else(|| atlas_core::fs::preview::freedesktop_thumbnail(path, max_edge));
 
     thumb_ready(path.to_path_buf(), result)
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    /// The size of the thumbnail of a file with this name and content.
+    fn thumbnail_of(name: &str, content: &[u8]) -> (usize, usize) {
+        let dir = std::env::temp_dir().join(format!("atlas-thumb-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join(name);
+        std::fs::write(&path, content).expect("file");
+        let result = decode_thumbnail(&path, 64);
+        let _ = std::fs::remove_dir_all(&dir);
+        match result {
+            BgResult::GridThumbnailReady { width, height, .. } => (width, height),
+            _ => panic!("a decode always answers"),
+        }
+    }
+
+    /// Phones store portrait photos lying down and say so in the EXIF data.
+    #[test]
+    fn a_portrait_photo_gets_an_upright_thumbnail() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::RgbImage::new(200, 100))
+            .expect("jpeg");
+        let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+        let mut photo = jpeg[..2].to_vec();
+        photo.extend_from_slice(&[0xff, 0xe1]);
+        photo.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        photo.extend_from_slice(&exif);
+        photo.extend_from_slice(&jpeg[2..]);
+
+        assert_eq!(thumbnail_of("photo.jpg", &photo), (32, 64));
+    }
+
+    #[test]
+    fn an_image_with_the_wrong_extension_still_gets_a_thumbnail() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(100, 100)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+
+        assert_eq!(thumbnail_of("saved.jpg", png.get_ref()), (64, 64));
+    }
 }
