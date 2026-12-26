@@ -182,21 +182,21 @@ fn execute_one(
         .into_temp_path();
     match action {
         Action::Resize => {
-            let image = native::decode_oriented(source)?;
+            let (image, profile) = native::decode_oriented(source)?;
             let edge = settings.edge.max(1);
             if image.width() <= edge && image.height() <= edge {
                 bail!("Already {edge} px or smaller");
             }
-            write_same_format(image, source, &extension, 92, Some(edge), &output)?;
+            write_same_format(image, profile, source, &extension, 92, Some(edge), &output)?;
         }
         Action::RotateRight | Action::RotateLeft => {
-            let image = native::decode_oriented(source)?;
+            let (image, profile) = native::decode_oriented(source)?;
             let image = if action == Action::RotateRight {
                 image.rotate90()
             } else {
                 image.rotate270()
             };
-            write_same_format(image, source, &extension, 95, None, &output)?;
+            write_same_format(image, profile, source, &extension, 95, None, &output)?;
         }
         Action::StripMetadata => strip(source, &extension, &output)?,
         Action::Compress => {
@@ -232,6 +232,7 @@ fn execute_one(
 
 fn write_same_format(
     image: image::DynamicImage,
+    profile: native::ColorProfile,
     source: &Path,
     extension: &str,
     quality: u8,
@@ -252,7 +253,7 @@ fn write_same_format(
         max_edge,
         output_dir: None,
     };
-    native::write_image(image, &command, &settings, output)
+    native::write_image(image, profile, &command, &settings, output)
 }
 
 fn ensure_smaller(source: &Path, output: &Path) -> Result<()> {
@@ -270,8 +271,8 @@ fn strip(source: &Path, extension: &str, output: &Path) -> Result<()> {
     let stripped = match extension {
         "jpg" => {
             if jpeg_orientation(source)? != image::metadata::Orientation::NoTransforms {
-                let image = native::decode_oriented(source)?;
-                return write_same_format(image, source, extension, 95, None, output);
+                let (image, profile) = native::decode_oriented(source)?;
+                return write_same_format(image, profile, source, extension, 95, None, output);
             }
             strip_jpeg(&bytes)?
         }
@@ -372,10 +373,11 @@ pub(crate) fn strip_png(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn compress_image(source: &Path, extension: &str, quality: u8, output: &Path) -> Result<()> {
-    let image = native::decode_oriented(source)?;
+    let (image, profile) = native::decode_oriented(source)?;
     match extension {
         "jpg" => write_same_format(
             image,
+            profile,
             source,
             extension,
             quality.clamp(1, 100),
@@ -386,13 +388,17 @@ fn compress_image(source: &Path, extension: &str, quality: u8, output: &Path) ->
             use image::codecs::png::{CompressionType, FilterType, PngEncoder};
             use image::ImageEncoder;
             let file = std::fs::File::create(output)?;
-            PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive)
-                .write_image(
-                    image.as_bytes(),
-                    image.width(),
-                    image.height(),
-                    image.color().into(),
-                )?;
+            let mut encoder =
+                PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive);
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile)?;
+            }
+            encoder.write_image(
+                image.as_bytes(),
+                image.width(),
+                image.height(),
+                image.color().into(),
+            )?;
             Ok(())
         }
         _ => bail!("Compression supports JPEG and PNG"),
@@ -537,6 +543,62 @@ mod tests {
         );
         assert!(skipped.outputs().is_empty());
         assert_eq!(skipped.errors().len(), 1);
+    }
+
+    #[test]
+    fn edited_photos_keep_their_color_profile() {
+        use image::{ImageDecoder, ImageEncoder};
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = vec![0; 128];
+        profile[16..20].copy_from_slice(b"RGB ");
+        let pixels = image::RgbImage::from_fn(200, 100, |x, y| {
+            image::Rgb([(x * 7) as u8, (y * 5) as u8, 90])
+        });
+        let jpeg = dir.path().join("phone.jpg");
+        let file = std::fs::File::create(&jpeg).unwrap();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, 100);
+        encoder.set_icc_profile(profile.clone()).unwrap();
+        encoder.encode_image(&pixels).unwrap();
+        let png = dir.path().join("phone.png");
+        let file = std::fs::File::create(&png).unwrap();
+        let mut encoder = image::codecs::png::PngEncoder::new_with_quality(
+            file,
+            image::codecs::png::CompressionType::Uncompressed,
+            image::codecs::png::FilterType::NoFilter,
+        );
+        encoder.set_icc_profile(profile.clone()).unwrap();
+        encoder
+            .write_image(&pixels, 200, 100, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let settings = ActionSettings {
+            edge: 100,
+            ..ActionSettings::default()
+        };
+        for action in [Action::Resize, Action::RotateRight, Action::Compress] {
+            let report = execute(
+                action,
+                &[jpeg.clone(), png.clone()],
+                &settings,
+                &Tools::default(),
+                &AtomicBool::new(false),
+                |_, _, _| {},
+            );
+            assert_eq!(
+                report.outputs().len(),
+                2,
+                "{action:?}: {:?}",
+                report.errors()
+            );
+            for output in report.outputs() {
+                let reader = image::ImageReader::open(&output).unwrap();
+                let mut decoder = reader.into_decoder().unwrap();
+                assert_eq!(
+                    decoder.icc_profile().unwrap(),
+                    Some(profile.clone()),
+                    "{output:?}"
+                );
+            }
+        }
     }
 
     #[test]

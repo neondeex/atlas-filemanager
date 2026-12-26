@@ -7,11 +7,16 @@ use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn image(command: &Command, settings: &Settings, output: &Path) -> Result<()> {
-    write_image(decode_oriented(&command.source)?, command, settings, output)
+    let (image, profile) = decode_oriented(&command.source)?;
+    write_image(image, profile, command, settings, output)
 }
 
+/// An ICC profile. Without it, the colors of a phone photo look dull: they are
+/// stored for a wider range than the one that programs assume.
+pub(super) type ColorProfile = Option<Vec<u8>>;
+
 /// Decode with a 512 MiB allocation cap and the EXIF orientation applied.
-pub(super) fn decode_oriented(source: &Path) -> Result<image::DynamicImage> {
+pub(super) fn decode_oriented(source: &Path) -> Result<(image::DynamicImage, ColorProfile)> {
     use image::ImageDecoder;
     let mut reader = image::ImageReader::open(source)?.with_guessed_format()?;
     let mut limits = image::Limits::default();
@@ -21,13 +26,19 @@ pub(super) fn decode_oriented(source: &Path) -> Result<image::DynamicImage> {
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
+    // Images are written as RGB, so a profile for gray or CMYK does not fit them.
+    let profile = decoder
+        .icc_profile()
+        .unwrap_or_default()
+        .filter(|profile| profile.get(16..20) == Some(b"RGB "));
     let mut img = image::DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
-    Ok(img)
+    Ok((img, profile))
 }
 
 pub(super) fn write_image(
     mut img: image::DynamicImage,
+    profile: ColorProfile,
     command: &Command,
     settings: &Settings,
     output: &Path,
@@ -55,11 +66,14 @@ pub(super) fn write_image(
         if command.target.extension == "pdf" {
             write_image_pdf(&rgb, &mut file)?;
         } else {
-            image::codecs::jpeg::JpegEncoder::new_with_quality(
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut file,
                 settings.quality.clamp(1, 100),
-            )
-            .encode_image(&rgb)?;
+            );
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile)?;
+            }
+            encoder.encode_image(&rgb)?;
         }
     } else {
         // Keep this dispatch explicit. DynamicImage::write_to links every
@@ -68,15 +82,31 @@ pub(super) fn write_image(
         let rgba = img.to_rgba8();
         let (width, height) = rgba.dimensions();
         let color = image::ExtendedColorType::Rgba8;
+        // BMP, GIF and ICO are written without the color profile.
         match command.target.extension {
-            "png" => image::codecs::png::PngEncoder::new(&mut file)
-                .write_image(&rgba, width, height, color)?,
-            "webp" => image::codecs::webp::WebPEncoder::new_lossless(&mut file)
-                .write_image(&rgba, width, height, color)?,
+            "png" => {
+                let mut encoder = image::codecs::png::PngEncoder::new(&mut file);
+                if let Some(profile) = profile {
+                    encoder.set_icc_profile(profile)?;
+                }
+                encoder.write_image(&rgba, width, height, color)?
+            }
+            "webp" => {
+                let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut file);
+                if let Some(profile) = profile {
+                    encoder.set_icc_profile(profile)?;
+                }
+                encoder.write_image(&rgba, width, height, color)?
+            }
             "bmp" => image::codecs::bmp::BmpEncoder::new(&mut file)
                 .write_image(&rgba, width, height, color)?,
-            "tiff" => image::codecs::tiff::TiffEncoder::new(&mut file)
-                .write_image(&rgba, width, height, color)?,
+            "tiff" => {
+                let mut encoder = image::codecs::tiff::TiffEncoder::new(&mut file);
+                if let Some(profile) = profile {
+                    encoder.set_icc_profile(profile)?;
+                }
+                encoder.write_image(&rgba, width, height, color)?
+            }
             "gif" => image::codecs::gif::GifEncoder::new(&mut file)
                 .encode_frame(image::Frame::new(rgba))?,
             "ico" => image::codecs::ico::IcoEncoder::new(&mut file)

@@ -101,6 +101,7 @@ pub(super) fn convert(command: &Command, settings: &Settings, output: &Path) -> 
                 .context("Invalid SVG raster size")?;
             native::write_image(
                 image::DynamicImage::ImageRgba8(image),
+                None,
                 command,
                 settings,
                 output,

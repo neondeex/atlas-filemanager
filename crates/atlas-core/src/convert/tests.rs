@@ -888,6 +888,58 @@ fn converts_actual_image_bytes_and_preserves_source_and_colliding_destinations()
     assert_eq!(std::fs::read(existing).unwrap(), b"do not overwrite");
 }
 
+/// The start of an ICC profile: only its color space is looked at.
+fn color_profile(space: &[u8; 4]) -> Vec<u8> {
+    let mut profile = vec![0; 128];
+    profile[16..20].copy_from_slice(space);
+    profile
+}
+
+fn photo_with_profile(path: &Path, space: &[u8; 4]) {
+    use image::ImageEncoder;
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(File::create(path).unwrap());
+    encoder.set_icc_profile(color_profile(space)).unwrap();
+    let pixels = image::RgbImage::from_pixel(40, 20, image::Rgb([200, 60, 30]));
+    encoder.encode_image(&pixels).unwrap();
+}
+
+fn profile_of(path: &Path) -> Option<Vec<u8>> {
+    use image::ImageDecoder;
+    let reader = image::ImageReader::open(path).unwrap();
+    let mut decoder = reader
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    decoder.icc_profile().unwrap()
+}
+
+#[test]
+fn converted_photos_keep_their_color_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("phone.jpg");
+    let profile = color_profile(b"RGB ");
+    photo_with_profile(&photo, b"RGB ");
+    let png = run(&photo, "png").outputs().pop().unwrap();
+    assert_eq!(profile_of(&png).as_ref(), Some(&profile));
+    for (source, target) in [(&photo, "webp"), (&png, "jpg")] {
+        let output = run(source, target).outputs().pop().unwrap();
+        assert_eq!(profile_of(&output).as_ref(), Some(&profile), "{target}");
+    }
+    // The image library does not read the profile of a TIFF back.
+    let tiff = std::fs::read(run(&photo, "tiff").outputs().pop().unwrap()).unwrap();
+    assert!(tiff.windows(profile.len()).any(|part| part == profile));
+}
+
+#[test]
+fn a_profile_for_other_channels_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("print.jpg");
+    photo_with_profile(&photo, b"CMYK");
+    let output = run(&photo, "png").outputs().pop().unwrap();
+    assert_eq!(profile_of(&output), None);
+}
+
 #[test]
 fn native_image_outputs_are_decodable_and_resize_is_bounded() {
     let dir = tempfile::tempdir().unwrap();

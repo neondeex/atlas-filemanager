@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Converting, resizing, rotating and compressing a photo keeps its color profile. Photos from an iPhone and many other phones looked duller afterwards.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added
