@@ -32,6 +32,11 @@ pub fn is_cloud_placeholder(path: &Path) -> bool {
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
         return false;
     }
+    // The top folder of OneDrive or Dropbox has a cloud tag, but it can be listed
+    // like any other. A folder that is not here yet has a recall attribute.
+    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return false;
+    }
     // Inspect the reparse point itself. Never follow it or open a data stream.
     let handle = unsafe {
         CreateFileW(

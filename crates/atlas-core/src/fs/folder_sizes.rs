@@ -13,9 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
 /// Resolve recursive byte sizes for `dirs`, emitting batches progressively via
 /// `emit`. Directories in `cached_skip` still check the live MFT/USN service
 /// (so cached entries update instantly when files changed) but skip the slower
@@ -154,22 +151,10 @@ pub fn walk_dir_size(root: &Path, cancel: &AtomicBool) -> Option<u64> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if let Ok(meta) = fs::symlink_metadata(root) {
-            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Some(0);
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if let Ok(meta) = fs::symlink_metadata(root) {
-            if meta.file_type().is_symlink() {
-                return Some(0);
-            }
-        }
+    // Links and junctions only: the top folder of OneDrive or Dropbox is a
+    // reparse point as well, but its files are inside it.
+    if fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Some(0);
     }
 
     let mut total: u64 = 0;
@@ -194,29 +179,23 @@ pub fn walk_dir_size(root: &Path, cancel: &AtomicBool) -> Option<u64> {
             if ft.is_symlink() {
                 continue;
             }
+            if !ft.is_dir() {
+                if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
+                continue;
+            }
+            // Listing a folder that is only in the cloud would fetch it.
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
-                let Ok(meta) = entry.metadata() else {
+                if entry.metadata().is_ok_and(|meta| {
+                    atlas_win_space::directory::attributes_require_hydration(meta.file_attributes())
+                }) {
                     continue;
-                };
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    continue;
-                }
-                if ft.is_dir() {
-                    stack.push(entry.path());
-                } else {
-                    total = total.saturating_add(meta.len());
                 }
             }
-            #[cfg(not(windows))]
-            {
-                if ft.is_dir() {
-                    stack.push(entry.path());
-                } else if let Ok(meta) = entry.metadata() {
-                    total = total.saturating_add(meta.len());
-                }
-            }
+            stack.push(entry.path());
         }
     }
 

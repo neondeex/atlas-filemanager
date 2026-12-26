@@ -52,10 +52,16 @@ fn read_dir(
     mut emit: impl FnMut(&str, bool, u32, u64),
 ) -> std::io::Result<()> {
     atlas_win_space::directory::enumerate_while(path, |e| {
+        // The top folder of OneDrive or Dropbox is a reparse point, but no link:
+        // what is in it is on this disk. Items to be fetched have other flags.
+        let attributes = match atlas_win_space::directory::is_cloud_reparse_tag(e.reparse_tag) {
+            true => e.attributes & !0x400,
+            false => e.attributes,
+        };
         emit(
             &e.name.to_string_lossy(),
-            e.attributes & 0x10 != 0,
-            e.attributes,
+            attributes & 0x10 != 0,
+            attributes,
             e.size,
         );
         true

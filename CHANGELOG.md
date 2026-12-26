@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- (Windows) The disk map, folder sizes and computer-wide search include the OneDrive or Dropbox folder. It was left out as if it were a link, so a disk with a large synced folder looked much emptier than it is.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

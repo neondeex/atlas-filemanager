@@ -122,6 +122,15 @@ impl From<FileEntryData> for FileEntry {
     }
 }
 
+/// Whether a sync client has to download an item before it can be read. A cloud
+/// tag says so for files only: the top folder of OneDrive or Dropbox has one too,
+/// and a folder that is not here yet has a recall attribute.
+fn has_to_be_fetched(attributes: u32, reparse_tag: u32) -> bool {
+    let cloud_tag = reparse_tag & !0x0000_f000 == 0x9000_001a || reparse_tag == 0x8000_0021;
+    attributes & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0
+        || (cloud_tag && attributes & 0x10 == 0)
+}
+
 impl FileEntry {
     pub fn in_directory(data: FileEntryData, directory: Arc<EntryDirectory>) -> Self {
         // `parent.join(name)` re-separates with `\` on Windows, so a `/`-separated
@@ -172,15 +181,12 @@ impl FileEntry {
         file_id_index: u32,
         reparse_tag: u32,
     ) -> Self {
-        let mut flags = u16::from(kind == FileKind::Dir)
+        let flags = u16::from(kind == FileKind::Dir)
             | (u16::from(kind == FileKind::Symlink || is_symlink) << 1)
             | (u16::from(is_hidden) << 2)
             | (u16::from(attributes & 1 != 0) << 3)
-            | (u16::from(attributes & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0) << 4)
+            | (u16::from(has_to_be_fetched(attributes, reparse_tag)) << 4)
             | (u16::from(size.is_some()) << 5);
-        if reparse_tag & !0x0000_f000 == 0x9000_001a || reparse_tag == 0x8000_0021 {
-            flags |= 1 << 4;
-        }
         Self {
             name,
             modified,
@@ -268,7 +274,7 @@ impl FileEntry {
     /// entry. The enumerator already obtained the tag without reading streams.
     pub fn with_native_reparse_metadata(self, attributes: u32, file_id: u128, tag: u32) -> Self {
         let mut entry = self.with_native_metadata(attributes, file_id);
-        if tag & !0x0000_f000 == 0x9000_001a || tag == 0x8000_0021 {
+        if has_to_be_fetched(attributes, tag) {
             entry.flags |= 1 << 4;
         }
         entry
@@ -443,6 +449,32 @@ mod tests {
         let link = FileEntry::from(data(PathBuf::from("root/link"), Some(0)))
             .with_native_reparse_metadata(0x400, 0, 0xa000_000c);
         assert!(!link.is_cloud_placeholder());
+    }
+
+    #[test]
+    fn a_synced_folder_is_a_placeholder_only_while_it_has_to_be_fetched() {
+        let parent = EntryDirectory::new(PathBuf::from("root"));
+        let folder = |attributes| {
+            let (name, kind, tag) = ("synced".into(), FileKind::Dir, 0x9000_701a);
+            let parent = parent.clone();
+            FileEntry::from_native_entry(
+                name,
+                kind,
+                None,
+                None,
+                false,
+                false,
+                parent,
+                attributes,
+                u32::MAX,
+                tag,
+            )
+        };
+        // What the top folder of a sync client looks like: read-only, archive, pinned state.
+        assert!(!folder(0x0010_0431).is_cloud_placeholder());
+        for recall in [0x1000, 0x0004_0000, 0x0040_0000] {
+            assert!(folder(0x0010_0431 | recall).is_cloud_placeholder());
+        }
     }
 
     #[test]
