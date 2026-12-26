@@ -450,6 +450,36 @@ pub(super) fn write_row(file: &mut File, row: &[String], delimiter: char) -> Res
     Ok(())
 }
 
+/// A spreadsheet cell as text. Excel stores a date as the number of days since
+/// 1900 and leaves it to the format of the cell to show it as a date.
+pub(crate) fn cell_text(cell: &calamine::Data) -> String {
+    let calamine::Data::DateTime(value) = cell else {
+        return cell.to_string();
+    };
+    let days = value.as_f64();
+    if value.is_duration() {
+        let seconds = (days.abs() * 86_400.0).round() as u64;
+        let sign = if days < 0.0 { "-" } else { "" };
+        return format!(
+            "{sign}{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        );
+    }
+    let Some(time) = value.as_datetime() else {
+        return cell.to_string();
+    };
+    let format = if (0.0..1.0).contains(&days) {
+        "%H:%M:%S"
+    } else if days.fract() == 0.0 {
+        "%Y-%m-%d"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    };
+    time.format(format).to_string()
+}
+
 pub(super) fn sheet(command: &Command, output: &Path) -> Result<()> {
     use calamine::Reader;
     let mut workbook = calamine::open_workbook_auto(&command.source)?;
@@ -461,7 +491,7 @@ pub(super) fn sheet(command: &Command, output: &Path) -> Result<()> {
                 name,
                 range
                     .rows()
-                    .map(|r| r.iter().map(ToString::to_string).collect::<Vec<_>>())
+                    .map(|r| r.iter().map(cell_text).collect::<Vec<_>>())
                     .collect::<Vec<_>>(),
             );
         }
@@ -474,7 +504,7 @@ pub(super) fn sheet(command: &Command, output: &Path) -> Result<()> {
         for row in range.rows() {
             write_row(
                 &mut file,
-                &row.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                &row.iter().map(cell_text).collect::<Vec<_>>(),
                 if command.target.extension == "tsv" {
                     '\t'
                 } else {

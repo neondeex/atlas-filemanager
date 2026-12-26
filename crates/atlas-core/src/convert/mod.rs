@@ -24,6 +24,7 @@ pub use catalog::{
     locked_engines, native_options, options, route, wheel_options, Backend, ConversionOption,
     Format, FORMATS,
 };
+pub(crate) use native::cell_text;
 pub use tools::{Tool, Tools};
 
 use anyhow::{bail, Context, Result};

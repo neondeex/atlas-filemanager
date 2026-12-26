@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Dates and times in an Excel file are shown as such in the preview and when converting it to CSV, TSV or JSON, instead of as numbers like 46016.75.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

@@ -261,7 +261,7 @@ fn cell_to_string(cell: &calamine::Data) -> String {
         calamine::Data::Float(n) => n.to_string(),
         calamine::Data::Int(n) => n.to_string(),
         calamine::Data::Bool(v) => v.to_string(),
-        calamine::Data::DateTime(v) => v.to_string(),
+        calamine::Data::DateTime(_) => crate::convert::cell_text(cell),
         calamine::Data::DateTimeIso(s) | calamine::Data::DurationIso(s) => s.clone(),
         calamine::Data::Error(e) => format!("{e:?}"),
     }

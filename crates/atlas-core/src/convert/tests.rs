@@ -1043,6 +1043,51 @@ fn invalid_tables_and_non_tabular_json_fail_without_outputs() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
 }
 
+fn workbook(path: &Path) {
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let package = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+    // Styles 1 to 4: date, date with time, time, and elapsed hours.
+    let cells = [
+        (0, "3.5"),
+        (1, "46016"),
+        (2, "46016.75"),
+        (3, "0.5625"),
+        (4, "1.25"),
+    ];
+    let row: String = cells
+        .iter()
+        .zip('A'..)
+        .map(|((style, value), column)| format!("<c r='{column}1' s='{style}'><v>{value}</v></c>"))
+        .collect();
+    for (name, xml) in [
+        ("_rels/.rels", format!("<Relationships xmlns='{package}'><Relationship Id='rId1' Type='{office}/officeDocument' Target='xl/workbook.xml'/></Relationships>")),
+        ("xl/workbook.xml", format!("<workbook xmlns='{main}' xmlns:r='{office}'><sheets><sheet name='Sheet1' sheetId='1' r:id='rId1'/></sheets></workbook>")),
+        ("xl/_rels/workbook.xml.rels", format!("<Relationships xmlns='{package}'><Relationship Id='rId1' Type='{office}/worksheet' Target='worksheets/sheet1.xml'/><Relationship Id='rId2' Type='{office}/styles' Target='styles.xml'/></Relationships>")),
+        ("xl/styles.xml", format!("<styleSheet xmlns='{main}'><cellXfs count='5'><xf numFmtId='0'/><xf numFmtId='14'/><xf numFmtId='22'/><xf numFmtId='21'/><xf numFmtId='46'/></cellXfs></styleSheet>")),
+        ("xl/worksheets/sheet1.xml", format!("<worksheet xmlns='{main}'><sheetData><row r='1'>{row}</row></sheetData></worksheet>")),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn dates_in_a_spreadsheet_are_written_as_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("plan.xlsx");
+    workbook(&source);
+    let report = run(&source, "csv");
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(
+        std::fs::read_to_string(&report.outputs()[0]).unwrap(),
+        "3.5,2025-12-25,2025-12-25 18:00:00,13:30:00,30:00:00\r\n"
+    );
+}
+
 #[test]
 fn markdown_html_contains_real_markup_and_escapes_raw_html() {
     let dir = tempfile::tempdir().unwrap();
