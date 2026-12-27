@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Security
+
+- **Private folders:** while a folder is open, its key is kept in memory that is locked out of the pagefile or swap when the system allows it (#141).
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

@@ -617,6 +617,7 @@ dependencies = [
  "libc",
  "lofty",
  "md-5 0.10.6",
+ "memsafe",
  "notify 6.1.1",
  "notify-debouncer-mini",
  "nucleo",
@@ -640,6 +641,7 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "tracing",
+ "tracing-subscriber",
  "trash",
  "unicode-casefold",
  "unrar",
@@ -5359,6 +5361,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "memsafe"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c575bd324a919007d43a1e6636be4f0927c691d64de1a5978fc731c16d1ce7ce"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]

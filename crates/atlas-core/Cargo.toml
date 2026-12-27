@@ -81,6 +81,8 @@ tempfile = "3"
 argon2 = { version = "0.5", features = ["zeroize"] }
 chacha20poly1305 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
+# Keeps the key of an open private folder out of the pagefile; used only in vault/locked_key.rs.
+memsafe = { version = "=1.1.0", features = ["type-state"] }
 getrandom = "0.2"
 fs2 = "0.4"
 calamine = { version = "0.26", features = ["dates"] }
@@ -99,6 +101,7 @@ fuser = { version = "0.15", default-features = false, features = ["abi-7-10"] }
 libc = "0.2"
 
 [dev-dependencies]
+tracing-subscriber = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
