@@ -87,6 +87,10 @@ XChaCha20-Poly1305 wraps a random 32-byte master key with a fresh 24-byte nonce.
 The master key encrypts the manifest separately. Manifest replacement uses a
 synced temporary file and atomic replacement. Keys, decoded manifest entries,
 password copies and source/text preview buffers use `zeroize`/`Zeroizing`.
+While a folder is open, its master key sits in a memory page that is locked out of
+the pagefile or swap. If the OS refuses the lock, the folder still opens, the key
+stays in ordinary memory and a warning is logged. Hibernation, short-lived cipher
+copies, previews and file names are not covered.
 Rendered text and image frames are UI memory owned by the private session;
 secrets never enter the serializable app model or profile preferences.
 

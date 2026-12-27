@@ -29,6 +29,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub const PREFIX: &str = ".atlas-vault-";
 pub mod live;
+mod locked_key;
 #[cfg(windows)]
 pub mod mount;
 #[cfg(target_os = "linux")]
@@ -119,7 +120,7 @@ struct Manifest {
 pub struct Session {
     root: PathBuf,
     envelope: Envelope,
-    key: Zeroizing<[u8; 32]>,
+    key: locked_key::LockedKey,
     manifest: Manifest,
     retired: Vec<Entry>,
     _lock: File,
@@ -580,7 +581,7 @@ pub fn protect(
     let mut session = Session {
         root: stage.path().to_path_buf(),
         envelope,
-        key,
+        key: locked_key::LockedKey::new(key),
         manifest: Manifest {
             name,
             entries: Vec::new(),
@@ -645,7 +646,7 @@ pub fn unlock(root: &Path, password: &str, profile: &str) -> Result<Session> {
     let mut session = Session {
         root: root.to_path_buf(),
         envelope,
-        key,
+        key: locked_key::LockedKey::new(key),
         manifest,
         retired: Vec::new(),
         _lock: guard,
