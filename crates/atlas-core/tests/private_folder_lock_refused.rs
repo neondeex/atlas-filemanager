@@ -52,18 +52,18 @@ fn private_folder_opens_with_a_warning_when_its_key_cannot_be_locked() {
     .unwrap();
     let root = session.root().to_path_buf();
     drop(session);
-    if log.take().contains(REFUSED) {
-        eprintln!("skipped: this account may not lock any memory");
-        return;
-    }
+    // Some accounts may not lock any memory; there is nothing to use up then.
+    let can_lock = !log.take().contains(REFUSED);
 
     // Windows allows about 50 pages by default, Linux usually 8 MiB.
     let mut pages = Vec::new();
-    while let Ok(page) = MemSafe::new([0u8; 4096]) {
-        pages.push(page);
-        if pages.len() == 20_000 {
-            eprintln!("skipped: this account may lock as much memory as it likes");
-            return;
+    if can_lock {
+        while let Ok(page) = MemSafe::new([0u8; 4096]) {
+            pages.push(page);
+            if pages.len() == 20_000 {
+                eprintln!("skipped: this account may lock as much memory as it likes");
+                return;
+            }
         }
     }
 
@@ -74,7 +74,9 @@ fn private_folder_opens_with_a_warning_when_its_key_cannot_be_locked() {
     assert_eq!(&*session.read(&id, 1024).unwrap(), b"confidential content");
     drop(session);
 
-    drop(pages);
-    vault::unlock(&root, password, &profile).unwrap();
-    assert!(!log.take().contains(REFUSED));
+    if can_lock {
+        drop(pages);
+        vault::unlock(&root, password, &profile).unwrap();
+        assert!(!log.take().contains(REFUSED));
+    }
 }
