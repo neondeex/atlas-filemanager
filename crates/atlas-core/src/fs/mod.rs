@@ -8,6 +8,8 @@ pub mod list;
 pub mod mounts;
 pub mod network_discovery;
 pub mod paths;
+#[cfg(windows)]
+pub mod portable_devices;
 pub mod scan_policy;
 pub mod tag_db;
 pub mod udisks;

@@ -174,6 +174,10 @@ impl App {
         if self.vault.is_some() {
             layers.push(self.render_vault(window, cx));
         }
+        #[cfg(windows)]
+        if self.portable_browser.is_some() {
+            layers.push(self.render_portable_browser(window, cx));
+        }
         layers
     }
 
@@ -244,6 +248,8 @@ mod getting_started;
 mod guide;
 mod keycap;
 pub(crate) mod legal;
+#[cfg(windows)]
+pub(crate) mod portable_browser;
 mod properties;
 mod rename_drive;
 mod rename_profile;

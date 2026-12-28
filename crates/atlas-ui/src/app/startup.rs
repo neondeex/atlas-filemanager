@@ -1078,6 +1078,8 @@ impl App {
             inactive_since: None,
             eco_cleared: false,
             converter: None,
+            #[cfg(windows)]
+            portable_browser: None,
             cleanup_panel: None,
             vault: None,
             #[cfg(any(windows, target_os = "linux"))]
