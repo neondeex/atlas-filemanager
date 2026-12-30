@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux title bar: double-clicking the empty part of the top bar now maximizes the window, or restores it (#169).
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

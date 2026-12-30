@@ -285,8 +285,12 @@ pub(crate) fn drag_region(height: Pixels) -> impl IntoElement {
                 CAPTION_DRAG_ARMED.with(|a| a.set(false));
             }
         })
-        .when(!cfg!(windows), |s| {
+        // GPUI implements `titlebar_double_click` on macOS only.
+        .when(cfg!(target_os = "macos"), |s| {
             s.on_double_click(|_, window, _| window.titlebar_double_click())
+        })
+        .when(cfg!(target_os = "linux"), |s| {
+            s.on_double_click(|_, window, _| window.zoom_window())
         })
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
 }
