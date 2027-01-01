@@ -227,8 +227,7 @@ fn handle(
         }
         TagDbCmd::ForgetSubtree(path) => {
             conn.execute_batch("PRAGMA secure_delete = ON;")?;
-            let key = path_key(&path);
-            conn.execute("DELETE FROM file_tags WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'", [key])?;
+            forget_subtree(conn, &path_key(&path), SEPARATORS)?;
             conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         }
         TagDbCmd::QueryTagsForPaths(paths) => {
@@ -277,6 +276,18 @@ fn rename_path(
             OR (substr(path, 1, length(?1)) = ?1
                 AND instr(?3, nullif(substr(path, length(?1) + 1, 1), '')) > 0)",
         params![old_key, new_key, separators],
+    )?;
+    Ok(())
+}
+
+/// Drop every association of a path and everything below it.
+fn forget_subtree(conn: &Connection, key: &str, separators: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM file_tags
+         WHERE path = ?1
+            OR (substr(path, 1, length(?1)) = ?1
+                AND instr(?2, nullif(substr(path, length(?1) + 1, 1), '')) > 0)",
+        params![key, separators],
     )?;
     Ok(())
 }
@@ -542,5 +553,12 @@ mod tests {
             tagged_paths(&conn),
             ["/w/MY_ART/c.png", "/w/my-art/b.png", "/w/new/a.png"]
         );
+    }
+
+    #[test]
+    fn forgetting_a_folder_removes_files_below_windows_separators() {
+        let conn = tagged(&[r"C:\art", r"C:\art\a.png", r"C:\artwork\b.png"]);
+        forget_subtree(&conn, r"C:\art", r"\/").unwrap();
+        assert_eq!(tagged_paths(&conn), [r"C:\artwork\b.png"]);
     }
 }

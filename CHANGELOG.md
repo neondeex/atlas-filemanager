@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: making a folder private also removes the tags of the files inside it, so their names no longer show up under those tags.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added
