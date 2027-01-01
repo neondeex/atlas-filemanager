@@ -2052,7 +2052,10 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 }
             }
             zwp_text_input_v3::Event::PreeditString { text, .. } => {
-                state.composing = true;
+                // Input methods such as IBus send an empty preedit after every reset, and
+                // that is not a composition. Treating it as one re-enables the IME on each
+                // mouse press, which makes the compositor drop held modifiers.
+                state.composing = text.as_ref().is_some_and(|text| !text.is_empty());
                 state.ime_pre_edit = text;
             }
             zwp_text_input_v3::Event::Done { serial } => {
