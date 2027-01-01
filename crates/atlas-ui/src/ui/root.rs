@@ -455,16 +455,12 @@ impl Render for App {
                         .get(ts.miller.focused)
                         .and_then(|col| {
                             col.selection
-                                .keyboard_cursor
-                                .or_else(|| col.selection.selected.iter().copied().next())
+                                .cursor_or_min()
                                 .and_then(|idx| col.entries.get(idx))
                         })
                         .is_some_and(|entry| entry.path() == path);
                 }
-                let cursor = ts
-                    .selection
-                    .keyboard_cursor
-                    .or_else(|| ts.selection.selected.iter().copied().next());
+                let cursor = ts.selection.cursor_or_min();
                 let tree = self.selection_is_tree(pane);
                 let cursor_path = cursor.and_then(|idx| ts.selection_path(tree, idx));
                 !ts.selection.scroll_to_selected && cursor_path.is_some_and(|p| p == path)

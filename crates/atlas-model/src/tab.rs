@@ -294,6 +294,16 @@ pub struct SelectionState<T = usize> {
 }
 
 impl SelectionState<usize> {
+    /// The keyboard cursor, or the lowest selected row when there is no cursor
+    /// (a refresh can drop the cursor while keeping a multi-selection). Every
+    /// entry point into the rename flow resolves its target this way, so the
+    /// queued path and the row the input opens on always agree — a plain
+    /// `selected.iter().next()` is arbitrary for a `HashSet` and could disagree.
+    pub fn cursor_or_min(&self) -> Option<usize> {
+        self.keyboard_cursor
+            .or_else(|| self.selected.iter().copied().min())
+    }
+
     /// Re-attach an index selection to file identity after its index space
     /// changed (`old[i]` was the item at index `i`, `new[j]` is the item at `j`).
     ///
@@ -698,6 +708,18 @@ impl TabState {
         } else {
             self.entries.get(idx).map(|entry| entry.path())
         }
+    }
+
+    /// Path of the item under the keyboard cursor (or of the first selected one)
+    /// in the index space of the displayed view. `mode` is the pane's view mode.
+    pub fn cursor_path(&self, mode: &crate::settings::ViewMode) -> Option<std::path::PathBuf> {
+        use crate::settings::ViewMode;
+        if *mode == ViewMode::Miller {
+            let column = self.miller.columns.get(self.miller.focused)?;
+            let idx = column.selection.cursor_or_min()?;
+            return column.entries.get(idx).map(|entry| entry.path());
+        }
+        self.selection_path(*mode == ViewMode::Tree, self.selection.cursor_or_min()?)
     }
 
     /// The one entry point for structural changes (new listing, re-sort, tree
@@ -1979,6 +2001,54 @@ mod tests {
         assert!(ts.select_typed_prefix(&ViewMode::Miller, "needle", false));
         assert_eq!(ts.miller.columns[0].selection.keyboard_cursor, Some(1));
         assert_eq!(ts.miller.columns[0].selection.selected, [1].into());
+    }
+
+    #[test]
+    fn cursor_path_follows_the_displayed_view() {
+        use crate::settings::ViewMode;
+        let mut ts = TabState::default();
+        let folder = entry("folder", FileKind::Dir);
+        let last = entry("last.txt", FileKind::File);
+        let inner = entry("folder/inner.txt", FileKind::File);
+        ts.set_entries(vec![folder.clone(), last.clone()].into());
+        ts.tree.expanded.insert(folder.path());
+        ts.tree
+            .children
+            .insert(folder.path(), vec![inner.clone()].into());
+
+        // Row 1 is `inner.txt` in the tree but `last.txt` in the flat listing.
+        ts.selection.select(1, &[0, 1, 2], false, false);
+        assert_eq!(ts.cursor_path(&ViewMode::Tree), Some(inner.path()));
+        assert_eq!(ts.cursor_path(&ViewMode::Details), Some(last.path()));
+        ts.selection.select(2, &[0, 1, 2], false, false);
+        assert_eq!(ts.cursor_path(&ViewMode::Tree), Some(last.path()));
+
+        // Without a cursor the first selected item is used.
+        ts.selection.keyboard_cursor = None;
+        ts.selection.selected = [2, 1].into();
+        assert_eq!(ts.cursor_path(&ViewMode::Tree), Some(inner.path()));
+
+        let mut column =
+            super::MillerColumn::new(crate::location::Location::Directory("/other".into()));
+        column.entries = vec![entry("other.txt", FileKind::File)].into();
+        column.selection.select(0, &[0], false, false);
+        ts.miller.columns.push(column);
+        assert_eq!(
+            ts.cursor_path(&ViewMode::Miller),
+            Some(entry("other.txt", FileKind::File).path())
+        );
+    }
+
+    #[test]
+    fn cursor_or_min_prefers_the_cursor_then_the_lowest_selected_row() {
+        let mut selection = SelectionState::<usize>::default();
+        assert_eq!(selection.cursor_or_min(), None);
+        // No cursor: the lowest selected row, never an arbitrary HashSet order.
+        selection.selected = [3, 1, 2].into();
+        assert_eq!(selection.cursor_or_min(), Some(1));
+        // The cursor wins when present.
+        selection.keyboard_cursor = Some(2);
+        assert_eq!(selection.cursor_or_min(), Some(2));
     }
 
     #[test]

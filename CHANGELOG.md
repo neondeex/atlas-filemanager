@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Tree view: **Rename** (F2, the context menu and the command palette) now works when a folder above the selected item is expanded.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

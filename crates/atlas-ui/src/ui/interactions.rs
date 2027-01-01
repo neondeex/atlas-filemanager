@@ -1876,10 +1876,7 @@ impl App {
             let ts = self.state.tab_states.get_mut(&pane)?;
             if matches!(view_mode, ViewMode::Miller) {
                 let col = ts.miller.columns.get(ts.miller.focused)?;
-                let idx = col
-                    .selection
-                    .keyboard_cursor
-                    .or_else(|| col.selection.selected.iter().copied().next())?;
+                let idx = col.selection.cursor_or_min()?;
                 let entry = col.entries.get(idx)?;
                 if entry.archive_root().is_some() {
                     return None;
@@ -1897,10 +1894,7 @@ impl App {
                     stem_chars,
                 ));
             }
-            let idx = ts
-                .selection
-                .keyboard_cursor
-                .or_else(|| ts.selection.selected.iter().copied().next())?;
+            let idx = ts.selection.cursor_or_min()?;
             if matches!(view_mode, ViewMode::Tree) {
                 // Tree selection indexes visible tree rows, not the flat listing.
                 let rows = ts.visible_tree_rows_snapshot();

@@ -1247,21 +1247,7 @@ impl App {
                 }
                 Action::RenameFocused => {
                     let tile = self.state.focused_tile;
-                    let path = self.state.tab_states.get(&tile).and_then(|ts| {
-                        let (selection, entries) = if self.tab_data_for(tile).is_some_and(|tab| {
-                            tab.view_mode == atlas_model::settings::ViewMode::Miller
-                        }) {
-                            let col = ts.miller.columns.get(ts.miller.focused)?;
-                            (&col.selection, &col.entries)
-                        } else {
-                            (&ts.selection, &ts.entries)
-                        };
-                        let idx = selection
-                            .keyboard_cursor
-                            .or_else(|| selection.selected.iter().copied().next())?;
-                        entries.get(idx).map(|entry| entry.path())
-                    });
-                    if let Some(path) = path {
+                    if let Some(path) = self.cursor_path_for_pane(tile) {
                         self.pending_rename = Some((tile, path, false));
                     }
                 }
@@ -1488,14 +1474,7 @@ impl App {
                 Action::OpenBatchRename => {
                     let tile = self.state.focused_tile;
                     // Same path as F2: the cursor row becomes the live input.
-                    let path = self.state.tab_states.get(&tile).and_then(|ts| {
-                        let idx = ts
-                            .selection
-                            .keyboard_cursor
-                            .or_else(|| ts.selection.selected.iter().copied().min())?;
-                        Some(ts.entries.get(idx)?.path())
-                    });
-                    if let Some(path) = path {
+                    if let Some(path) = self.cursor_path_for_pane(tile) {
                         self.pending_rename = Some((tile, path, false));
                     }
                 }

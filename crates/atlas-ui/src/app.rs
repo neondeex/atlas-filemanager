@@ -1940,6 +1940,12 @@ impl App {
         }
     }
 
+    /// Path under the cursor of `pane` in whichever view it shows.
+    pub(crate) fn cursor_path_for_pane(&self, pane: TileId) -> Option<PathBuf> {
+        let mode = &self.tab_data_for(pane)?.view_mode;
+        self.state.tab_states.get(&pane)?.cursor_path(mode)
+    }
+
     /// Paths currently selected in the specified tab (for drag-and-drop / operations).
     pub(crate) fn selected_paths_for_pane(&self, pane: TileId) -> Vec<PathBuf> {
         if let Some(paths) = self.miller_selection_paths_for_pane(pane) {
