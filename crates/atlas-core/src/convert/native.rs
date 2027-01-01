@@ -272,19 +272,33 @@ pub(super) fn document_text(source: &Path) -> Result<String> {
     Ok(content)
 }
 
-pub(super) fn read_text(path: &Path) -> Result<String> {
+const TEXT_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn read_limited(path: &Path) -> Result<Vec<u8>> {
     let file = File::open(path)?;
-    if file.metadata()?.len() > 64 * 1024 * 1024 {
-        bail!("Text conversion is limited to 64 MiB per file");
+    let mut bytes = Vec::new();
+    if file.metadata()?.len() <= TEXT_LIMIT {
+        file.take(TEXT_LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 <= TEXT_LIMIT {
+            return Ok(bytes);
+        }
     }
-    let mut content = String::new();
-    file.take(64 * 1024 * 1024 + 1)
-        .read_to_string(&mut content)
+    bail!("Text conversion is limited to 64 MiB per file");
+}
+
+/// A text file in one of the encodings that the preview shows as well.
+pub(super) fn read_text(path: &Path) -> Result<String> {
+    let text = crate::fs::preview::encoding::decode_text(read_limited(path)?)
+        .context("Expected text in UTF-8, UTF-16 or the code page of this computer")?;
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
+}
+
+/// An XML file names its encoding itself, so it is not guessed from its bytes.
+pub(super) fn read_xml(path: &Path) -> Result<String> {
+    let text = String::from_utf8(read_limited(path)?)
+        .ok()
         .context("Expected UTF-8 text")?;
-    if content.len() > 64 * 1024 * 1024 {
-        bail!("Text conversion is limited to 64 MiB per file");
-    }
-    Ok(content.trim_start_matches('\u{feff}').to_owned())
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
 }
 
 pub(super) fn data(command: &Command, output: &Path) -> Result<()> {

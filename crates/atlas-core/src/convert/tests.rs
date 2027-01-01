@@ -524,6 +524,55 @@ fn subtitle_pipeline_converts_without_engines_and_keeps_originals() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
+/// Older Korean and Japanese subtitles, and text that Windows programs save as
+/// "Unicode", are not UTF-8.
+#[test]
+fn text_in_utf16_can_be_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let utf16 = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        let units = "\u{feff}".encode_utf16().chain(text.encode_utf16());
+        let bytes: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let subtitles = utf16(
+        "movie.smi",
+        "<SAMI><BODY><SYNC Start=1000><P>안녕하세요<SYNC Start=2000><P>&nbsp;</BODY></SAMI>",
+    );
+    let note = utf16("note.md", "# 제목\r\n\r\n**굵은** 글\r\n");
+    for (source, target, expected) in [
+        (
+            subtitles,
+            "srt",
+            "1\n00:00:01,000 --> 00:00:02,000\n안녕하세요\n\n",
+        ),
+        (note, "txt", "제목\n굵은 글\n"),
+    ] {
+        let report = run(&source, target);
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        let output = std::fs::read_to_string(&report.outputs()[0]).unwrap();
+        assert_eq!(output, expected);
+    }
+}
+
+/// Some tools add a UTF-8 byte order mark to text that already has one. Both
+/// marks must be dropped, or the leftover one keeps the WebVTT header from
+/// being recognised.
+#[test]
+fn a_repeated_byte_order_mark_does_not_hide_the_webvtt_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("movie.vtt");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&[0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]);
+    bytes.extend_from_slice(b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n");
+    std::fs::write(&path, bytes).unwrap();
+    let report = run(&path, "srt");
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let output = std::fs::read_to_string(&report.outputs()[0]).unwrap();
+    assert_eq!(output, "1\n00:00:01,000 --> 00:00:02,000\nHi\n\n");
+}
+
 #[test]
 fn line_breaks_in_sami_and_ass_do_not_cut_srt_cues() {
     let dir = tempfile::tempdir().unwrap();

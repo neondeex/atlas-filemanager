@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Converting subtitles, tables and other text files also reads UTF-16 and, on Windows, the code page of the computer, such as Korean `.smi` files that were refused with "Expected UTF-8 text".
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

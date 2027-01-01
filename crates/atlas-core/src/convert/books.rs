@@ -264,7 +264,7 @@ fn epub(path: &Path) -> Result<Book> {
 }
 
 fn fb2(path: &Path) -> Result<Book> {
-    let text = native::read_text(path)?;
+    let text = native::read_xml(path)?;
     let xml = parse_xml(&text)?;
     ensure!(
         xml.root_element().tag_name().name() == "FictionBook",

@@ -566,10 +566,14 @@ fn write(cues: &[Cue], extension: &str) -> Result<String> {
 }
 
 pub(super) fn convert(command: &Command, output: &Path) -> Result<()> {
-    let text = native::read_text(&command.source)?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let mut cues = match super::catalog::extension(&command.source).as_str() {
+    let extension = super::catalog::extension(&command.source);
+    let text = if extension == "ttml" {
+        native::read_xml(&command.source)?
+    } else {
+        native::read_text(&command.source)?
+    };
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut cues = match extension.as_str() {
         "srt" => intervals(&text, false)?,
         "vtt" => intervals(&text, true)?,
         "ass" | "ssa" => ass(&text)?,
