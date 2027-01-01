@@ -545,6 +545,7 @@ pub(crate) fn extract_archive_items_to_staging(
             tracing::warn!(archive = %archive_path.display(), "Failed to open archive for external drag extraction");
             continue;
         };
+        let mut listing_cache = std::collections::HashMap::new();
         for inner in inners {
             let name = inner
                 .file_name()
@@ -555,6 +556,7 @@ pub(crate) fn extract_archive_items_to_staging(
                 inner,
                 &dest,
                 &cancel,
+                &mut listing_cache,
                 &mut errors,
             );
             if dest.exists() {

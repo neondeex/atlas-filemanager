@@ -1167,6 +1167,7 @@ impl App {
                         );
                         continue;
                     };
+                    let mut listing_cache = std::collections::HashMap::new();
                     for inner in inners {
                         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                             errors.push(
@@ -1200,6 +1201,7 @@ impl App {
                             &inner,
                             &out_base,
                             &cancel,
+                            &mut listing_cache,
                             &mut errors,
                         );
                         bytes_done += written;
@@ -1438,6 +1440,7 @@ fn extract_archives_sync(
             let written = extract_entry_recursive_guarded(
                 provider.as_ref(),
                 &entry.path(),
+                entry.kind() == atlas_model::file_entry::FileKind::Dir,
                 &out_base,
                 cancel,
                 &mut guard,
@@ -1469,21 +1472,43 @@ fn extract_archives_sync(
 
 /// Recursively extract `inner` from `provider` into `dest_path`.
 /// If `inner` is a directory, creates `dest_path/` and extracts all children.
-/// Returns total bytes written.
+/// Entries that cannot be read are added to `errors`. Returns total bytes written.
+///
+/// `listing_cache` memoises each parent directory's listing so that extracting
+/// many entries from the same archive does not re-list (and, for ZIP, re-clone)
+/// the parent once per entry. Pass a fresh cache per archive (one `provider`).
 pub(crate) fn extract_entry_recursive(
     provider: &dyn atlas_core::fs::archive::ArchiveProvider,
     inner: &std::path::Path,
     dest_path: &std::path::Path,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    listing_cache: &mut std::collections::HashMap<
+        std::path::PathBuf,
+        Vec<atlas_model::file_entry::FileEntry>,
+    >,
     errors: &mut Vec<String>,
 ) -> u64 {
     let mut guard = atlas_core::fs::archive::bomb_guard::BombGuard::default();
-    extract_entry_recursive_guarded(provider, inner, dest_path, cancel, &mut guard, 0, errors)
+    let parent = inner
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .to_path_buf();
+    let siblings = listing_cache
+        .entry(parent.clone())
+        .or_insert_with(|| provider.list(&parent).unwrap_or_default());
+    let is_dir = siblings.iter().any(|entry| {
+        entry.path() == inner && entry.kind() == atlas_model::file_entry::FileKind::Dir
+    });
+    extract_entry_recursive_guarded(
+        provider, inner, is_dir, dest_path, cancel, &mut guard, 0, errors,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_entry_recursive_guarded(
     provider: &dyn atlas_core::fs::archive::ArchiveProvider,
     inner: &std::path::Path,
+    is_dir: bool,
     dest_path: &std::path::Path,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     guard: &mut atlas_core::fs::archive::bomb_guard::BombGuard,
@@ -1528,6 +1553,7 @@ fn extract_entry_recursive_guarded(
                 total += extract_entry_recursive_guarded(
                     provider,
                     &child.path(),
+                    child.kind() == atlas_model::file_entry::FileKind::Dir,
                     &child_dest,
                     cancel,
                     guard,
@@ -1537,14 +1563,33 @@ fn extract_entry_recursive_guarded(
             }
             total
         }
+        _ if is_dir => {
+            #[allow(clippy::disallowed_methods)]
+            if let Err(e) = std::fs::create_dir_all(dest_path) {
+                errors.push(
+                    rust_i18n::t!(
+                        "fs_sync_create_err",
+                        path = dest_path.file_name().unwrap_or_default().to_string_lossy(),
+                        e = e
+                    )
+                    .to_string(),
+                );
+            }
+            0
+        }
         _ => {
-            // Treat as a file (or empty dir — attempt extract, create dir if that fails).
             let mut reader = match provider.read_bytes(inner) {
                 Ok(r) => r,
-                Err(_) => {
-                    // Likely an empty directory entry — create it and move on.
-                    #[allow(clippy::disallowed_methods)]
-                    let _ = std::fs::create_dir_all(dest_path);
+                Err(e) => {
+                    // Damaged, encrypted or unsupported file data.
+                    errors.push(
+                        rust_i18n::t!(
+                            "fs_sync_read_err",
+                            path = dest_path.file_name().unwrap_or_default().to_string_lossy(),
+                            e = e
+                        )
+                        .to_string(),
+                    );
                     return 0;
                 }
             };
@@ -1629,6 +1674,177 @@ fn extract_entry_recursive_guarded(
 #[allow(clippy::disallowed_methods)]
 mod archive_extract_tests {
     use super::*;
+
+    fn fresh_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("atlas-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// Extracts one archive into `dest` and returns the reported result.
+    fn extract_into(archive: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+        let (tx, rx) = flume::unbounded();
+        extract_archives_sync(
+            &[archive.to_path_buf()],
+            &ArchiveExtractMode::Directory(dest.to_path_buf()),
+            1,
+            &tx,
+            &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Vec::new(),
+        );
+        rx.try_iter()
+            .find_map(|event| match event {
+                BgResult::OpComplete { result, .. } => {
+                    Some(result.map_err(|errors| format!("{errors:?}")))
+                }
+                _ => None,
+            })
+            .expect("extraction reports completion")
+    }
+
+    fn zip_folder(contents: PathBuf, zip: PathBuf) {
+        let (tx, _rx) = flume::unbounded();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(atlas_core::fs::compress::compress_to_zip(
+                vec![contents],
+                zip,
+                0,
+                tx,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Vec::new(),
+            ));
+    }
+
+    #[test]
+    fn unreadable_archive_file_is_reported_instead_of_becoming_a_folder() {
+        let root = fresh_root("unreadable-entry");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("good.txt"), "good").unwrap();
+        std::fs::write(src.join("broken.txt"), "damaged later").unwrap();
+        let zip = root.join("bundle.zip");
+        zip_folder(src, zip.clone());
+
+        // Damage the stored data of broken.txt; its name and size stay listed.
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let name = b"src/broken.txt";
+        let at = bytes.windows(name.len()).position(|w| w == name).unwrap();
+        let extra = usize::from(u16::from_le_bytes([bytes[at - 2], bytes[at - 1]]));
+        bytes[at + name.len() + extra + 4] ^= 0xff;
+        std::fs::write(&zip, bytes).unwrap();
+
+        let out = root.join("out");
+        let result = extract_into(&zip, &out);
+
+        assert!(!out.join("src/broken.txt").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(out.join("src/good.txt")).unwrap(),
+            "good"
+        );
+        assert!(result.unwrap_err().contains("broken.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_folders_are_extracted_as_folders() {
+        let root = fresh_root("empty-folders");
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        std::fs::write(src.join("file.txt"), "text").unwrap();
+        let zip = root.join("bundle.zip");
+        zip_folder(src, zip.clone());
+
+        let mut header = [0u8; 512];
+        header[..6].copy_from_slice(b"empty/");
+        header[100..107].copy_from_slice(b"0000755");
+        header[124..135].copy_from_slice(b"00000000000");
+        header[136..147].copy_from_slice(b"00000000000");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'5';
+        header[257..265].copy_from_slice(b"ustar\x0000");
+        let checksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[148..155].copy_from_slice(format!("{checksum:06o}\0").as_bytes());
+        let tar = root.join("bundle.tar");
+        std::fs::write(&tar, [&header[..], &[0u8; 1024]].concat()).unwrap();
+
+        let out = root.join("out");
+        assert_eq!(extract_into(&zip, &out), Ok(()));
+        assert_eq!(extract_into(&tar, &out), Ok(()));
+        assert!(out.join("src/empty").is_dir());
+        assert!(out.join("empty").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_created_is_reported() {
+        use atlas_core::fs::archive::ArchiveProvider;
+        use atlas_model::file_entry::{FileEntry, FileEntryData, FileKind};
+
+        // An archive whose root holds a single empty directory "d".
+        struct OneEmptyDir;
+        impl ArchiveProvider for OneEmptyDir {
+            fn list(&self, inner_dir: &std::path::Path) -> anyhow::Result<Vec<FileEntry>> {
+                if inner_dir == std::path::Path::new("") {
+                    Ok(vec![FileEntry::from(FileEntryData {
+                        name: "d".into(),
+                        path: "d".into(),
+                        kind: FileKind::Dir,
+                        size: Some(0),
+                        modified: None,
+                        _is_hidden: false,
+                        _is_symlink: false,
+                        archive_root: Some(std::path::PathBuf::from("/mock.zip")),
+                        recycle_info: None,
+                    })])
+                } else {
+                    Ok(Vec::new()) // "d" has no children → the empty-directory branch
+                }
+            }
+            fn read_bytes(
+                &self,
+                _: &std::path::Path,
+            ) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+                anyhow::bail!("directory")
+            }
+            fn extract_to(&self, _: &std::path::Path, _: &std::path::Path) -> anyhow::Result<()> {
+                anyhow::bail!("directory")
+            }
+            fn archive_path(&self) -> &std::path::Path {
+                std::path::Path::new("/mock.zip")
+            }
+        }
+
+        let root = fresh_root("create-dir-fails");
+        // A regular file stands where the folder's parent would be, so
+        // create_dir_all fails with ENOTDIR — which no rename dodges and root
+        // does not bypass.
+        std::fs::write(root.join("afile"), "in the way").unwrap();
+        let dest = root.join("afile").join("d");
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut cache = std::collections::HashMap::new();
+        let mut errors = Vec::new();
+        extract_entry_recursive(
+            &OneEmptyDir,
+            std::path::Path::new("d"),
+            &dest,
+            &cancel,
+            &mut cache,
+            &mut errors,
+        );
+
+        assert_eq!(
+            errors.len(),
+            1,
+            "a directory that cannot be created must be reported, got {errors:?}"
+        );
+        assert!(!dest.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn extract_archives_supports_here_subfolder_and_explicit_directory() {

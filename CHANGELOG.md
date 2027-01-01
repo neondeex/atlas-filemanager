@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Archives: files that cannot be extracted (damaged or password-protected) are reported instead of silently becoming empty folders; empty folders in TAR archives are extracted as folders instead of empty files.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added
