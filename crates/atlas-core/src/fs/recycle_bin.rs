@@ -370,7 +370,22 @@ pub async fn restore_items(
     tx: flume::Sender<BgResult>,
     affected_tabs: Vec<TabId>,
 ) {
-    let mut errors: Vec<OpError> = Vec::new();
+    restore_batch(items, Vec::new(), op_id, tx, affected_tabs).await;
+}
+
+/// Restore `items`, then report them together with the `unmatched` paths that
+/// had no recycle-bin entry of their own. An unmatched path is reported `Gone`
+/// only when no restored ancestor covers it: restoring a parent directory also
+/// restores a child that was trashed inside it, so the child is back on disk
+/// even though it never had its own entry.
+async fn restore_batch(
+    items: Vec<(PathBuf, PathBuf, PathBuf)>,
+    unmatched: Vec<PathBuf>,
+    op_id: u64,
+    tx: flume::Sender<BgResult>,
+    affected_tabs: Vec<TabId>,
+) {
+    let mut errors = Vec::new();
     let mut restored = Vec::new();
     for (r_path, i_path, original_path) in items {
         if original_path.exists() {
@@ -393,6 +408,17 @@ pub async fn restore_items(
             restored.push(original_path);
         }
     }
+    for path in unmatched {
+        let covered = restored
+            .iter()
+            .any(|ancestor| path != *ancestor && path.starts_with(ancestor));
+        if !covered {
+            errors.push(OpError {
+                path,
+                kind: OpErrorKind::Gone,
+            });
+        }
+    }
     if !restored.is_empty() {
         let _ = tx.send(BgResult::PathsRestored(restored));
     }
@@ -406,6 +432,65 @@ pub async fn restore_items(
         result,
         affected_tabs,
     });
+}
+
+/// Undo the deletion of `paths`: put back what was deleted last from each one.
+pub async fn restore_deleted(
+    paths: Vec<PathBuf>,
+    op_id: u64,
+    tx: flume::Sender<BgResult>,
+    affected_tabs: Vec<TabId>,
+) {
+    let wanted = ancestors_first(paths.clone());
+    let items = tokio::task::spawn_blocking(move || {
+        let recycled = read_recycle_bin(&SortColumn::Modified, &SortDir::Desc);
+        latest_deleted(&recycled, &wanted)
+    })
+    .await
+    .unwrap_or_default();
+    let unmatched: Vec<PathBuf> = paths
+        .into_iter()
+        .filter(|path| !items.iter().any(|(_, _, original)| original == path))
+        .collect();
+    restore_batch(items, unmatched, op_id, tx, affected_tabs).await;
+}
+
+/// Order paths so an ancestor always restores before its descendants: restoring
+/// a child first recreates its parent directory, which then makes the parent's
+/// own restore fail with `AlreadyExists` and leaves the parent's other contents
+/// in the bin. Shallower paths (fewer components) come first.
+fn ancestors_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort_by_key(|path| path.components().count());
+    paths
+}
+
+/// The item deleted last from each of `paths`, as [`restore_items`] takes them.
+/// The bin can hold several items that came from the same place.
+fn latest_deleted(entries: &[FileEntry], paths: &[PathBuf]) -> Vec<(PathBuf, PathBuf, PathBuf)> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            // The bin is listed newest-first. For equal deletion times keep the
+            // first listed entry — `max_by_key` would return the last of a tie
+            // and restore a different item than the listing order implies.
+            let (entry, info) = entries
+                .iter()
+                .filter_map(|entry| Some((entry, entry.recycle_info()?)))
+                .filter(|(_, info)| info.original_path == *path)
+                .reduce(|best, cur| {
+                    if cur.1.deleted_at > best.1.deleted_at {
+                        cur
+                    } else {
+                        best
+                    }
+                })?;
+            Some((
+                entry.path(),
+                info.i_file.clone(),
+                info.original_path.clone(),
+            ))
+        })
+        .collect()
 }
 
 /// Permanently delete a batch of recycled items (both the payload and the
@@ -565,6 +650,104 @@ fn accessible_bin_dirs() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn undoing_a_deletion_takes_the_newest_item_of_each_path() {
+        let deleted = |original: &str, second: u64| {
+            FileEntry::from(atlas_model::file_entry::FileEntryData {
+                name: "notes.txt".into(),
+                path: format!("/bin/files/{second}").into(),
+                kind: FileKind::File,
+                size: Some(1),
+                modified: None,
+                _is_hidden: false,
+                _is_symlink: false,
+                archive_root: None,
+                recycle_info: Some(RecycleBinInfo {
+                    original_path: original.into(),
+                    deleted_at: UNIX_EPOCH + Duration::from_secs(second),
+                    i_file: format!("/bin/info/{second}").into(),
+                }),
+            })
+        };
+        let bin = [
+            deleted("/a/notes.txt", 10),
+            deleted("/a/notes.txt", 30),
+            deleted("/a/notes.txt", 20),
+            deleted("/b/notes.txt", 5),
+            deleted("/c/notes.txt", 40),
+        ];
+        let paths = ["/a/notes.txt".into(), "/b/notes.txt".into()];
+        assert_eq!(
+            latest_deleted(&bin, &paths),
+            [
+                (
+                    "/bin/files/30".into(),
+                    "/bin/info/30".into(),
+                    "/a/notes.txt".into()
+                ),
+                (
+                    "/bin/files/5".into(),
+                    "/bin/info/5".into(),
+                    "/b/notes.txt".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tie_in_deletion_time_keeps_the_first_listed_entry() {
+        // The bin is listed newest-first; for equal deletion times the first
+        // listed entry is the one to restore (`max_by_key` returns the last).
+        let deleted = |payload: &str, original: &str, second: u64| {
+            FileEntry::from(atlas_model::file_entry::FileEntryData {
+                name: "notes.txt".into(),
+                path: payload.into(),
+                kind: FileKind::File,
+                size: Some(1),
+                modified: None,
+                _is_hidden: false,
+                _is_symlink: false,
+                archive_root: None,
+                recycle_info: Some(RecycleBinInfo {
+                    original_path: original.into(),
+                    deleted_at: UNIX_EPOCH + Duration::from_secs(second),
+                    i_file: format!("{payload}.info").into(),
+                }),
+            })
+        };
+        let bin = [
+            deleted("/bin/files/first", "/a/notes.txt", 20),
+            deleted("/bin/files/second", "/a/notes.txt", 20),
+        ];
+        let paths = ["/a/notes.txt".into()];
+        assert_eq!(
+            latest_deleted(&bin, &paths),
+            [(
+                "/bin/files/first".into(),
+                "/bin/files/first.info".into(),
+                "/a/notes.txt".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn restore_orders_ancestors_before_descendants() {
+        let got = ancestors_first(vec![
+            "/work/dir/child".into(),
+            "/work/dir".into(),
+            "/other".into(),
+        ]);
+        let dir = got
+            .iter()
+            .position(|p| p == std::path::Path::new("/work/dir"))
+            .unwrap();
+        let child = got
+            .iter()
+            .position(|p| p == std::path::Path::new("/work/dir/child"))
+            .unwrap();
+        assert!(dir < child, "ancestor must precede descendant: {got:?}");
+    }
+
     /// `$I` files come straight from disk; any byte soup must parse or be
     /// rejected, never panic (extreme FILETIMEs used to overflow SystemTime).
     #[cfg(windows)]
@@ -641,6 +824,39 @@ mod tests {
         assert!(conflict_payload.exists());
         assert!(!payload.exists());
         assert!(!metadata.exists());
+    }
+
+    #[tokio::test]
+    async fn a_child_restored_with_its_parent_is_not_reported_gone() {
+        let root = tempfile::tempdir().unwrap();
+        // The parent directory's trashed payload and metadata (its own bin entry).
+        let payload = root.path().join("payload-dir");
+        std::fs::create_dir_all(&payload).unwrap();
+        let metadata = root.path().join("payload-dir.trashinfo");
+        std::fs::write(&metadata, b"info").unwrap();
+        let parent = root.path().join("work/dir");
+        // The child was trashed inside the parent, so it has no entry of its own;
+        // a sibling under a folder that is not being restored is truly gone.
+        let child = parent.join("child.txt");
+        let gone = root.path().join("nowhere/ghost.txt");
+        let (tx, rx) = flume::unbounded();
+        restore_batch(
+            vec![(payload.clone(), metadata.clone(), parent.clone())],
+            vec![child.clone(), gone.clone()],
+            7,
+            tx,
+            vec![],
+        )
+        .await;
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(parent.is_dir());
+        assert!(events.iter().any(|event| matches!(event, BgResult::PathsRestored(paths) if paths == &vec![parent.clone()])));
+        // The child is covered by the restored parent, so only the truly-gone
+        // sibling is reported.
+        assert!(events.iter().any(
+            |event| matches!(event, BgResult::OpComplete { id: 7, result: Err(errors), .. }
+            if errors.len() == 1 && errors[0].path == gone && errors[0].kind == OpErrorKind::Gone)
+        ));
     }
 
     #[test]

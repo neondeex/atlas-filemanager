@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Undoing a deletion restores the item that was just deleted without also reporting an error for every older Recycle Bin item from the same place, reads the bin in the background, and says so when the item is no longer there.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

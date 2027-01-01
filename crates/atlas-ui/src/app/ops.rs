@@ -1896,37 +1896,20 @@ impl App {
                     self.delete_files_opts(created, true, false);
                 }
                 UndoEntry::Trash { paths } => {
-                    let paths_set: std::collections::HashSet<PathBuf> =
-                        paths.iter().cloned().collect();
-                    let recycled = atlas_core::fs::recycle_bin::read_recycle_bin(
-                        &atlas_model::file_entry::SortColumn::Modified,
-                        &atlas_model::file_entry::SortDir::Desc,
-                    );
-                    let mut items = Vec::new();
+                    let paths = paths.clone();
                     let mut affected = self.recycle_bin_tabs();
-                    for entry in recycled {
-                        if let Some(info) = &entry.recycle_info() {
-                            if paths_set.contains(&info.original_path) {
-                                affected.extend(self.affected_tabs_for_path(&info.original_path));
-                                items.push((
-                                    entry.path(),
-                                    info.i_file.clone(),
-                                    info.original_path.clone(),
-                                ));
-                            }
-                        }
+                    for path in &paths {
+                        affected.extend(self.affected_tabs_for_path(path));
                     }
-                    if !items.is_empty() {
-                        let (op_id, _cancel) = self.state.ops.start_op_labeled(
-                            items.len(),
-                            rust_i18n::t!("op_restoring").to_string(),
-                        );
-                        let tx = self.tx.clone();
-                        self.rt.spawn(async move {
-                            atlas_core::fs::recycle_bin::restore_items(items, op_id, tx, affected)
-                                .await;
-                        });
-                    }
+                    let (op_id, _cancel) = self
+                        .state
+                        .ops
+                        .start_op_labeled(paths.len(), rust_i18n::t!("op_restoring").to_string());
+                    let tx = self.tx.clone();
+                    self.rt.spawn(async move {
+                        atlas_core::fs::recycle_bin::restore_deleted(paths, op_id, tx, affected)
+                            .await;
+                    });
                 }
             }
             self.state.ops.undo_stack.redo.push_back(entry);
