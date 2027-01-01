@@ -344,7 +344,7 @@ fn resolve_unrar_binary() -> anyhow::Result<PathBuf> {
     }
 
     anyhow::bail!(
-        "El binario del sistema 'unrar' no está disponible. Se requiere instalar 'unrar' en el sistema (ej. 'sudo apt install unrar' o 'sudo pacman -S unrar') para abrir archivos RAR."
+        "The system 'unrar' binary is not available. Install 'unrar' on the system (e.g. 'sudo apt install unrar' or 'sudo pacman -S unrar') to open RAR archives."
     )
 }
 

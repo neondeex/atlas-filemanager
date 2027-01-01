@@ -532,7 +532,7 @@ pub fn set_clipboard_files(
         extras,
         Some((tx, paths.clone())),
     )
-    .ok_or_else(|| "no se pudo preparar el contenido".to_string())?;
+    .ok_or_else(|| "could not prepare the content".to_string())?;
     unsafe { OleSetClipboard(&obj) }.map_err(|e| e.message())
 }
 

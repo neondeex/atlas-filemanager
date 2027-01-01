@@ -14,8 +14,7 @@ pub(super) async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
         let ft = meta.file_type();
         if ft.is_fifo() || ft.is_socket() || ft.is_char_device() || ft.is_block_device() {
             return PreviewResult::Error(
-                "Archivos especiales (FIFO, socket, dispositivo) no están soportados para previsualización"
-                    .to_string(),
+                "Special files (FIFO, socket, device) are not supported for preview".to_string(),
             );
         }
     }

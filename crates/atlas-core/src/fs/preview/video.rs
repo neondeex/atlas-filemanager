@@ -18,7 +18,7 @@ pub(super) fn preview_video(path: &Path) -> PreviewResult {
         Err(e) => return PreviewResult::Error(e.to_string()),
     };
     if meta.len() == 0 {
-        return PreviewResult::Error("El archivo de vídeo está vacío (0 bytes)".to_string());
+        return PreviewResult::Error("The video file is empty (0 bytes)".to_string());
     }
 
     let output_prefix =

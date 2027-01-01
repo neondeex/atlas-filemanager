@@ -30,7 +30,7 @@ pub async fn load_archive_preview(
             }
             let provider = match crate::fs::archive::open_with(&archive, None) {
                 Some(p) => p,
-                None => return PreviewResult::Error("Formato de archivo no soportado".into()),
+                None => return PreviewResult::Error("Unsupported file format".into()),
             };
             let mut reader = match provider.read_bytes(&inner2) {
                 Ok(r) => r,

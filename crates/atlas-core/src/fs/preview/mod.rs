@@ -48,9 +48,7 @@ pub fn is_cloud_placeholder(path: &std::path::Path) -> bool {
 }
 
 fn offline_preview() -> PreviewResult {
-    PreviewResult::Error(
-        "Archivo disponible solo en la nube. Descárgalo para previsualizarlo.".into(),
-    )
+    PreviewResult::Error("File is only available in the cloud. Download it to preview it.".into())
 }
 
 use atlas_model::app_state::BgResult;

@@ -58,7 +58,7 @@ pub(super) fn preview_image(path: &Path) -> PreviewResult {
         Err(e) => return PreviewResult::Error(e.to_string()),
     };
     if meta.len() == 0 {
-        return PreviewResult::Error("El archivo está vacío (0 bytes)".to_string());
+        return PreviewResult::Error("The file is empty (0 bytes)".to_string());
     }
 
     let ext = path
@@ -324,6 +324,21 @@ mod tests {
                 (expected.width() as usize, expected.height() as usize)
             );
         }
+    }
+
+    #[test]
+    fn empty_image_file_reports_an_english_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.png");
+        std::fs::write(&path, []).unwrap();
+        let PreviewResult::Error(message) = preview_image(&path) else {
+            panic!("expected an error for a 0-byte image");
+        };
+        assert_eq!(message, "The file is empty (0 bytes)");
+        assert!(
+            message.is_ascii(),
+            "preview error messages must be plain English, got {message:?}"
+        );
     }
 
     #[test]

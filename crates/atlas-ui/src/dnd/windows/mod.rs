@@ -428,7 +428,7 @@ pub fn start_drag_archive(hwnd_raw: isize, items: &[(PathBuf, PathBuf)], queue: 
     if let Err(e) = std::fs::create_dir_all(&temp_dir) {
         push_event(
             queue,
-            DndEvent::Error(format!("No se pudo preparar la carpeta temporal: {e}")),
+            DndEvent::Error(format!("Could not prepare the temporary folder: {e}")),
         );
         return;
     }
@@ -449,7 +449,7 @@ pub fn start_drag_archive(hwnd_raw: isize, items: &[(PathBuf, PathBuf)], queue: 
             push_event(
                 queue,
                 DndEvent::Error(format!(
-                    "No se pudo abrir el archivo «{}» (¿dañado o protegido?)",
+                    "Could not open the file \"{}\" (damaged or protected?)",
                     archive_path
                         .file_name()
                         .unwrap_or_default()
@@ -468,7 +468,7 @@ pub fn start_drag_archive(hwnd_raw: isize, items: &[(PathBuf, PathBuf)], queue: 
                 Ok(()) => extracted.push(dest),
                 Err(e) => push_event(
                     queue,
-                    DndEvent::Error(format!("No se pudo extraer «{name}»: {e}")),
+                    DndEvent::Error(format!("Could not extract \"{name}\": {e}")),
                 ),
             }
         }

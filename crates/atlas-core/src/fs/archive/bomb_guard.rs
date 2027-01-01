@@ -79,7 +79,7 @@ impl BombGuard {
         if self.bytes_inflated > self.max_total_bytes {
             return Err(ArchiveError::Corrupt {
                 detail: format!(
-                    "tamaño total inflado excede el límite ({} GiB)",
+                    "inflated total size exceeds the limit ({} GiB)",
                     self.max_total_bytes / (1024 * 1024 * 1024)
                 ),
                 partial: None,
