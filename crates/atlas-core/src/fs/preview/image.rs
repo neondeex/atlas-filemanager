@@ -4,12 +4,25 @@
 use image::ImageDecoder as _;
 use std::io::Read as _;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use atlas_model::preview_cache::{ImageData, PreviewResult};
 
 use super::{MAX_IMAGE_PREVIEW_EDGE, MAX_MULTI_THUMBNAIL_EDGE};
 
 const MAX_SVG_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The installed fonts, read once and only for a drawing that has text.
+fn system_fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut fonts = resvg::usvg::fontdb::Database::new();
+            fonts.load_system_fonts();
+            Arc::new(fonts)
+        })
+        .clone()
+}
 
 pub fn decode_svg(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, usize)> {
     if max_edge == 0 || super::is_cloud_placeholder(path) {
@@ -28,6 +41,11 @@ pub fn decode_svg(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, usize)>
     let mut opts = resvg::usvg::Options::default();
     // Only render images embedded inside the SVG; previews must never open external or UNC paths.
     opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    // Load installed fonts only when the drawing has text, so <text> is drawn rather
+    // than dropped. Parsing stays offline; the resolver above still blocks external paths.
+    if data.windows(5).any(|tag| tag == b"<text") {
+        opts.fontdb = system_fonts();
+    }
     let tree = resvg::usvg::Tree::from_data(&data, &opts).ok()?;
     let size = tree.size();
     let (w, h) = (size.width(), size.height());
@@ -46,7 +64,13 @@ pub fn decode_svg(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, usize)>
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    Some((pixmap.take(), target_w as usize, target_h as usize))
+    // tiny-skia multiplies the colors by alpha; everything else expects them straight.
+    let mut rgba = Vec::with_capacity(pixmap.data().len());
+    for pixel in pixmap.pixels() {
+        let color = pixel.demultiply();
+        rgba.extend([color.red(), color.green(), color.blue(), color.alpha()]);
+    }
+    Some((rgba, target_w as usize, target_h as usize))
 }
 
 pub(super) fn preview_image(path: &Path) -> PreviewResult {
@@ -397,5 +421,43 @@ mod tests {
         assert!((1..=64).contains(&w));
         assert!((1..=64).contains(&h));
         assert_eq!(rgba.len(), w * h * 4);
+    }
+
+    fn svg_pixels(content: &str) -> Vec<[u8; 4]> {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">{content}</svg>"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.svg");
+        std::fs::write(&path, svg).unwrap();
+        let (rgba, _, _) = decode_svg(&path, 64).unwrap();
+        rgba.chunks_exact(4)
+            .map(|pixel| pixel.try_into().unwrap())
+            .collect()
+    }
+
+    /// The other decoders and the renderer use colors that are not multiplied by alpha.
+    #[test]
+    fn translucent_svg_colors_are_not_darkened() {
+        let pixels =
+            svg_pixels(r##"<rect width="64" height="64" fill="#ff8000" fill-opacity="0.5"/>"##);
+        let [r, g, b, a] = pixels[0];
+        assert!((127..=128).contains(&a));
+        assert!(
+            r >= 253 && (126..=130).contains(&g) && b == 0,
+            "{r} {g} {b}"
+        );
+    }
+
+    #[test]
+    fn svg_text_is_drawn() {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        fonts.load_system_fonts();
+        let Some(family) = fonts.faces().next().map(|face| face.families[0].0.clone()) else {
+            return; // Nothing to draw with on this machine.
+        };
+        let text = r#"<text x="2" y="48" font-size="48">HH</text>"#;
+        let text = text.replace("<text", &format!("<text font-family='{family}'"));
+        assert!(svg_pixels(&text).iter().any(|pixel| pixel[3] > 0));
     }
 }

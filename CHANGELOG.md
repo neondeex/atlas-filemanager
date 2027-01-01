@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Preview and thumbnails: the text in an SVG is now drawn, and its translucent parts are no longer too dark.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added
