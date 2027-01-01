@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- (Windows) Renaming several files at once can change only upper and lower case, for example `img_1.png` and `img_2.png` to `IMG_1.png` and `IMG_2.png`. It was refused as a name conflict.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

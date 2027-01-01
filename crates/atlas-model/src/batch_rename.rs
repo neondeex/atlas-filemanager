@@ -1,6 +1,6 @@
 #![allow(dead_code)] // reason: retained API surface not exercised by every GPUI flow yet
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Per-file verdict for the current previews, used to flag rows in the UI and to
 /// block an unsafe apply.
@@ -678,12 +678,20 @@ impl BatchRenameState {
     /// `previews`. Collisions cover both duplicate outputs and pre-existing files on
     /// disk that aren't part of this batch.
     pub fn issues(&self) -> Vec<RenameIssue> {
-        let sources: HashSet<&PathBuf> = self.files.iter().collect();
+        self.issues_where(cfg!(windows), Path::exists)
+    }
+
+    fn issues_where(&self, ignore_case: bool, exists: impl Fn(&Path) -> bool) -> Vec<RenameIssue> {
+        let key = |path: &Path| match ignore_case {
+            true => PathBuf::from(path.to_string_lossy().to_lowercase()),
+            false => path.to_path_buf(),
+        };
+        let sources: HashSet<PathBuf> = self.files.iter().map(|path| key(path)).collect();
         // How many outputs map to each target path (to catch duplicate destinations).
         let mut target_counts: HashMap<PathBuf, usize> = HashMap::new();
         for i in 0..self.files.len() {
             if let Some(t) = self.target(i) {
-                *target_counts.entry(t).or_insert(0) += 1;
+                *target_counts.entry(key(&t)).or_insert(0) += 1;
             }
         }
 
@@ -700,11 +708,11 @@ impl BatchRenameState {
                 if Some(&target) == self.files.get(i) {
                     return RenameIssue::Ok;
                 }
-                if target_counts.get(&target).copied().unwrap_or(0) > 1 {
+                if target_counts.get(&key(&target)).copied().unwrap_or(0) > 1 {
                     return RenameIssue::Collision;
                 }
                 // A pre-existing file at the target that isn't being renamed away.
-                if target.exists() && !sources.contains(&target) {
+                if exists(&target) && !sources.contains(&key(&target)) {
                     return RenameIssue::Collision;
                 }
                 RenameIssue::Ok
@@ -895,6 +903,24 @@ mod tests {
         state.update_previews();
         assert_eq!(state.issues(), vec![RenameIssue::Invalid, RenameIssue::Ok]);
         assert!(state.has_blocking_issues());
+    }
+
+    #[test]
+    fn changing_only_the_case_is_no_collision_where_case_is_ignored() {
+        let on_disk = |path: &Path| {
+            let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
+            ["img_1.png", "img_2.png", "other.png"].contains(&name.as_str())
+        };
+        let mut state = state(&["img_1.png", "img_2.png"]);
+        let mut issues = |names: [&str; 2]| {
+            state.previews = names.map(String::from).to_vec();
+            state.issues_where(true, on_disk)
+        };
+        use RenameIssue::{Collision, Ok};
+        assert_eq!(issues(["IMG_1.png", "IMG_2.png"]), [Ok, Ok]);
+        assert_eq!(issues(["IMG_2.png", "IMG_1.png"]), [Ok, Ok]);
+        assert_eq!(issues(["new.png", "NEW.png"]), [Collision, Collision]);
+        assert_eq!(issues(["Other.png", "img_2.png"]), [Collision, Ok]);
     }
 
     fn state(names: &[&str]) -> BatchRenameState {
