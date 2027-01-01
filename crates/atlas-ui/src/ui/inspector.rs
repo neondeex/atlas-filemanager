@@ -160,6 +160,8 @@ fn preview_fingerprint(app: &App) -> u64 {
     }
 
     hash_preview_result(app.state.preview.results.get(&tab), &mut hasher);
+    app.state.preview.revision.hash(&mut hasher);
+    app.state.preview.needs_reload(tab).hash(&mut hasher);
     app.state.preview.metadata.get(&tab).hash(&mut hasher);
 
     if let Some(multi) = app.state.preview.multi.get(&tab) {
@@ -427,6 +429,12 @@ pub fn bgra_to_render_image(
     Some(Arc::new(RenderImage::new(vec![frame])))
 }
 
+/// Whether an editor scrolled to `offset_y` (zero or negative) still shows part
+/// of `text`. Wrapped lines only make the text taller.
+fn offset_is_in_text(offset_y: gpui::Pixels, line_height: gpui::Pixels, text: &str) -> bool {
+    -offset_y < line_height * text.lines().count() as f32
+}
+
 impl App {
     // ── Code editor lifecycle ────────────────────────────────────────────────
 
@@ -441,8 +449,21 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let same = self.preview_editor.as_ref().is_some_and(|e| e.path == path);
-        if same {
+        if let Some(editor) = self.preview_editor.as_mut().filter(|e| e.path == path) {
+            // The file changed on disk: show the new text where the view was.
+            if !editor.dirty && editor.cached_text != text {
+                editor.cached_text = text.to_string();
+                editor.state.update(cx, |state, cx| {
+                    let offset = state.scroll_offset();
+                    let still_there = state
+                        .line_height()
+                        .is_some_and(|height| offset_is_in_text(offset.y, height, text));
+                    state.set_value(text.to_string(), window, cx);
+                    if still_there {
+                        state.set_scroll_offset(offset, cx);
+                    }
+                });
+            }
             return true;
         }
         let display_path = preview_source_name(&path);
@@ -522,8 +543,13 @@ impl App {
             return;
         };
 
+        let mut reload = false;
         let already_loaded = match &request {
-            PreviewRequest::Single(path) => self.state.preview.paths.get(&tab) == Some(path),
+            PreviewRequest::Single(path) => {
+                let same = self.state.preview.paths.get(&tab) == Some(path);
+                reload = same && self.state.preview.needs_reload(tab);
+                same && !reload
+            }
             PreviewRequest::ArchiveSingle { inner, .. } => {
                 self.state.preview.paths.get(&tab).map(PathBuf::as_path) == Some(inner.as_path())
             }
@@ -538,8 +564,13 @@ impl App {
             self.cancel_pending_preview();
             return;
         }
-        self.preview_delay
-            .schedule(tab, request, &self.rt, self.tx.clone());
+        if reload {
+            self.preview_delay
+                .schedule_reload(tab, request, &self.rt, self.tx.clone());
+        } else {
+            self.preview_delay
+                .schedule(tab, request, &self.rt, self.tx.clone());
+        }
     }
 
     fn cancel_pending_preview(&mut self) {
@@ -585,21 +616,24 @@ impl App {
         if self.load_cloud_preview_for_selection() {
             return;
         }
-        if self.state.preview.paths.get(&tab).map(PathBuf::as_path) == Some(path.as_path()) {
+        let same = self.state.preview.paths.get(&tab) == Some(&path);
+        if same && !self.state.preview.needs_reload(tab) {
             return;
         }
-        // New selection: reset zoom/pan (keep `expanded` so browsing in the big view
-        // stays open).
-        if let Some(v) = self.preview_view.get_mut(&tab) {
-            v.zoom = 1.0;
-            v.pan_x = 0.0;
-            v.pan_y = 0.0;
+        if !same {
+            // New selection: reset zoom/pan (keep `expanded` so browsing in the big
+            // view stays open).
+            if let Some(v) = self.preview_view.get_mut(&tab) {
+                v.zoom = 1.0;
+                v.pan_x = 0.0;
+                v.pan_y = 0.0;
+            }
+            self.preview_drag = None;
+            self.state.preview.metadata.remove(&tab);
         }
-        self.preview_drag = None;
         // `results` stays until the new one lands so the panel never flashes
         // empty; `result_paths` tells the renderers which file it belongs to.
-        self.state.preview.paths.insert(tab, path.clone());
-        self.state.preview.metadata.remove(&tab);
+        self.state.preview.begin_load(tab, path.clone());
         self.state.preview.multi.remove(&tab);
         let tx = self.tx.clone();
         if atlas_core::vault::live::is_private(&path) {
@@ -615,6 +649,14 @@ impl App {
                 result: PreviewResult::Error(rust_i18n::t!("preview_cloud_offline").to_string()),
             });
             return;
+        }
+        // Record the file's size and time at load, so the first watcher event
+        // that reports the same state (our own read, or a permissions-only
+        // change) is not mistaken for a reason to reload.
+        if let Ok(meta) = std::fs::metadata(&path) {
+            self.state
+                .preview
+                .set_load_stamp(tab, Some(meta.len()), meta.modified().ok());
         }
         let metadata_path = path.clone();
         let metadata_tx = tx.clone();
@@ -726,7 +768,7 @@ impl App {
             v.pan_y = 0.0;
         }
         self.preview_drag = None;
-        self.state.preview.paths.insert(tab, inner.clone());
+        self.state.preview.begin_load(tab, inner.clone());
         self.state.preview.multi.remove(&tab);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
@@ -3155,7 +3197,16 @@ fn wrap_preview_error(msg: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::wrap_preview_error;
+    use super::{offset_is_in_text, wrap_preview_error};
+    use gpui::px;
+
+    #[test]
+    fn a_shorter_file_does_not_keep_a_scroll_position_past_its_end() {
+        let text = "one\ntwo\nthree";
+        assert!(offset_is_in_text(px(0.), px(20.), text));
+        assert!(offset_is_in_text(px(-40.), px(20.), text));
+        assert!(!offset_is_in_text(px(-60.), px(20.), text));
+    }
 
     #[test]
     fn preview_errors_wrap_to_short_lines() {

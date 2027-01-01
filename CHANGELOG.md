@@ -44,6 +44,9 @@ Write user-facing release notes here. Release headings use
 - Linux & multi-view refresh: deleted paths are immediately pruned across Flat, Tree, and Miller views (including symlinks and expanded Tree/Miller nodes), and `F5` / Refresh now refreshes expanded Tree children and Miller columns (#130).
 - Windows: verified single-instance Named Pipe ownership via SID, added config read/lock anti-overwrite protection, restored original `Win+E` handlers safely on uninstall, and hid the window immediately before exit teardown.
 - Linux: added automatic Wayland → Xwayland fallback when Wayland initialization fails, and improved accented Latin filename sorting.
+### Fixed
+
+- Preview: a file that changes on disk while it is shown is reloaded instead of keeping its old content and size until another file is selected. Zoom and scroll position are kept.
 
 ## [0.3.2] - 2026-12-22
 

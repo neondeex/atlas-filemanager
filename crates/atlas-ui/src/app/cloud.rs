@@ -244,7 +244,7 @@ impl App {
             self.state.clear_preview(tile);
             self.preview_textures.remove(&tile);
             self.preview_editor = None;
-            self.state.preview.paths.insert(tile, key.clone());
+            self.state.preview.begin_load(tile, key.clone());
             let _ = self.cloud_tx.send(CloudCmd::PreviewRemote {
                 tab: tile,
                 id,

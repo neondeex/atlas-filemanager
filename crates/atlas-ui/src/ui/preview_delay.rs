@@ -1,5 +1,6 @@
 //! One cancellable preview timer per inspector, before any heavy work is queued.
 use atlas_model::{app_state::BgResult, pane::TabId, preview_cache::PreviewRequest};
+use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct PreviewDelay {
@@ -16,6 +17,29 @@ impl PreviewDelay {
         rt: &tokio::runtime::Handle,
         tx: flume::Sender<BgResult>,
     ) {
+        self.schedule_after(Duration::from_millis(100), tab, request, rt, tx);
+    }
+
+    /// Queue another load of the file already shown, which changed on disk. A
+    /// file that is written to continuously is not read again on every write.
+    pub(crate) fn schedule_reload(
+        &mut self,
+        tab: TabId,
+        request: PreviewRequest,
+        rt: &tokio::runtime::Handle,
+        tx: flume::Sender<BgResult>,
+    ) {
+        self.schedule_after(Duration::from_millis(500), tab, request, rt, tx);
+    }
+
+    fn schedule_after(
+        &mut self,
+        delay: Duration,
+        tab: TabId,
+        request: PreviewRequest,
+        rt: &tokio::runtime::Handle,
+        tx: flume::Sender<BgResult>,
+    ) {
         if self.pending.as_ref() == Some(&(tab, request.clone())) {
             return;
         }
@@ -23,7 +47,7 @@ impl PreviewDelay {
         self.pending = Some((tab, request.clone()));
         let generation = self.generation;
         self.task = Some(rt.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(delay).await;
             let _ = tx.send(BgResult::PreviewDelayElapsed {
                 tab,
                 request,
@@ -55,7 +79,6 @@ impl Drop for PreviewDelay {
 mod tests {
     use super::*;
     use atlas_model::layout_tree::TileId;
-    use std::time::Duration;
 
     #[tokio::test(start_paused = true)]
     async fn a_hundred_rapid_selections_queue_only_the_last_stable_preview() {

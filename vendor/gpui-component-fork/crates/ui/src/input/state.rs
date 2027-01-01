@@ -1932,6 +1932,12 @@ impl InputState {
         self.scroll_handle.offset()
     }
 
+    /// Scroll the editor viewport to `offset`; the next layout keeps it in range.
+    pub fn set_scroll_offset(&mut self, offset: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.scroll_handle.set_offset(offset);
+        cx.notify();
+    }
+
     /// Laid-out line height; `None` before first layout.
     pub fn line_height(&self) -> Option<gpui::Pixels> {
         self.last_layout.as_ref().map(|l| l.line_height)

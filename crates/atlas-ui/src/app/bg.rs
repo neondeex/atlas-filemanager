@@ -1272,6 +1272,10 @@ impl App {
                         }
                     }
                     let renames = renamed_paths(&changes);
+                    self.state.preview.note_fs_changes(&changes);
+                    if self.state.preview.needs_reload(self.state.focused_tile) {
+                        info.notify_panes.push(self.state.focused_tile);
+                    }
                     let show_hidden = self.state.settings.show_hidden;
                     let ids: Vec<_> = self.state.tab_states.keys().copied().collect();
                     for id in ids {
@@ -1408,8 +1412,8 @@ impl App {
                     // The decoded RGBA stays in `result`; the UI layer uploads it to a
                     // GPU texture and caches that handle on its own side (state holds no
                     // renderer texture).
-                    self.state.preview.results.insert(tab, result);
-                    self.state.preview.result_paths.insert(tab, path);
+                    self.preview_textures.remove(&tab);
+                    self.state.preview.finish_load(tab, path, result);
                     info.notify_panes.push(tab);
                 }
                 BgResult::MultiPreviewThumbnailReady {
@@ -1899,26 +1903,35 @@ impl App {
                     tab,
                     path,
                     result,
-                } => match result {
-                    Ok(()) => {
+                } => {
+                    // The registry gained a tool regardless of what the tab
+                    // shows now, but the preview must only be touched while the
+                    // tab still waits for this file.
+                    if result.is_ok() {
                         self.reload_ext_registry();
-                        self.state.preview.clear(tab);
-                        self.load_preview_gpui(tab, path);
-                        info.notify_panes.push(tab);
                     }
-                    Err(error) => {
-                        self.state.preview.result_paths.insert(tab, path);
-                        self.state.preview.results.insert(
-                            tab,
-                            atlas_model::preview_cache::PreviewResult::Error(format!(
-                                "Could not install {}: {}",
-                                crate::ui::inspector::tool_label(&tool),
-                                error
-                            )),
-                        );
-                        info.notify_panes.push(tab);
+                    if self.state.preview.paths.get(&tab) != Some(&path) {
+                        continue;
                     }
-                },
+                    match result {
+                        Ok(()) => {
+                            self.state.preview.clear(tab);
+                            self.load_preview_gpui(tab, path);
+                        }
+                        Err(error) => {
+                            self.state.preview.finish_load(
+                                tab,
+                                path,
+                                atlas_model::preview_cache::PreviewResult::Error(format!(
+                                    "Could not install {}: {}",
+                                    crate::ui::inspector::tool_label(&tool),
+                                    error
+                                )),
+                            );
+                        }
+                    }
+                    info.notify_panes.push(tab);
+                }
                 BgResult::AppUpdateAvailable { version, url } => {
                     self.toast_info(format!("Atlas {version} is available: {url}"));
                 }
